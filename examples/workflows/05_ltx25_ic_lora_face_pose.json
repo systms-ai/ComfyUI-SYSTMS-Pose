@@ -258,6 +258,16 @@
           "name": "preview_bg",
           "type": "IMAGE",
           "link": 6
+        },
+        {
+          "name": "tongue_out_curve",
+          "type": "FLOAT",
+          "link": null
+        },
+        {
+          "name": "tongue_up_curve",
+          "type": "FLOAT",
+          "link": null
         }
       ],
       "outputs": [
@@ -291,7 +301,9 @@
         true,
         0.25,
         "derive_from_iris",
-        0.45
+        0.45,
+        "off",
+        0.9
       ]
     },
     {

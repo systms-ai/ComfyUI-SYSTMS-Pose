@@ -1,5 +1,5 @@
 """SYSTMS-POSE nodes_face -- Face Expression Bank, Face Keypose Morph, Face Expression Mixer,
-Face Feature Rig, and Face Motion FX (ComfyUI Nodes 2.0 / V3 schema)."""
+Face Feature Rig, Face Motion FX, Lipsync LLM Brief, Voice Lipsync, and Ambient Face Life (ComfyUI Nodes 2.0 / V3 schema)."""
 from __future__ import annotations
 
 import re
@@ -7,11 +7,13 @@ from typing import Any
 
 from comfy_api.latest import io
 
+from . import engine_ambient_face as EAmb
 from . import engine_extract as EEx
 from . import engine_face_fx as EFX
 from . import engine_face_mixer as EMix
 from . import engine_face_morph as EMorph
 from . import engine_face_rig as ERig
+from . import engine_lipsync as ELip
 from .core import goliath308 as G
 from .core import widgets as Wg
 
@@ -865,10 +867,727 @@ class SystmsPoseFaceFX(io.ComfyNode):
         return io.NodeOutput(seq, phase_out, hint, info)
 
 
+# ============================================================================== 6a. Lipsync LLM Brief
+class SystmsPoseLipsyncBrief(io.ComfyNode):
+    @classmethod
+    def define_schema(cls) -> io.Schema:
+        return io.Schema(
+            node_id="SystmsPoseLipsyncBrief",
+            display_name="SYSTMS-POSE · Lipsync LLM Brief",
+            category=CATEGORY,
+            description=(
+                "Prepares a frame-0-aligned audio clip and self-contained multimodal LLM briefing prompt "
+                "(designed for ComfyUI's Google Gemini partner node) to produce accurate Preston Blair "
+                "viseme JSON for SYSTMS-POSE · Voice Lipsync. Optionally runs local acoustic speech-burst "
+                "and Wav2Vec2 draft detection as 20 ms timing anchors, and accepts directorial instructions "
+                "(e.g. 'only the main rapper should trigger movement; ignore ad-libs') plus optional lyrics."
+            ),
+            search_aliases=Wg.pose_aliases(
+                "lipsync", "llm", "gemini", "brief", "prompt", "viseme", "lyrics", "rap", "adlib", "speech", "audio",
+            ),
+            inputs=[
+                io.Audio.Input(
+                    "audio",
+                    tooltip="Input ComfyUI AUDIO track (full song or isolated vocals — sliced automatically to [audio_offset_sec .. total_frames/fps]).",
+                ),
+                io.Float.Input(
+                    "fps",
+                    default=16.0,
+                    min=1.0,
+                    max=240.0,
+                    step=0.5,
+                    tooltip="Target video frame rate matching Voice Lipsync (16 fps for Wan 2.2; 24 fps recommended for rapid speech or rap).",
+                ),
+                io.Int.Input(
+                    "total_frames",
+                    default=0,
+                    min=0,
+                    max=10000,
+                    step=1,
+                    tooltip="Clip length in frames (0 uses the full remaining audio from audio_offset_sec; match Voice Lipsync's total_frames).",
+                ),
+                io.Float.Input(
+                    "audio_offset_sec",
+                    default=0.0,
+                    min=0.0,
+                    max=36000.0,
+                    step=0.1,
+                    tooltip="Start time inside the source audio in seconds. Output audio_clip starts cleanly at 0.00s = Frame 0.",
+                ),
+                io.Combo.Input(
+                    "draft_mode",
+                    options=list(ELip.BRIEF_DRAFT_MODES),
+                    default="wav2vec_and_energy",
+                    tooltip=(
+                        "wav2vec_and_energy (recommended): sends 20 ms waveform speech bursts + rough Wav2Vec2 phoneme draft as timing anchors for Gemini to fix/prune; "
+                        "energy_anchors_only: skips Wav2Vec2 and sends only waveform energy bursts/peaks/valleys; "
+                        "audio_only: zero local analysis, pure Gemini + rules."
+                    ),
+                ),
+                io.String.Input(
+                    "user_instructions",
+                    multiline=True,
+                    default="",
+                    tooltip="Optional directorial rules for the LLM (e.g. 'Only the main rapper should trigger movement; ignore ad-libs, hype-man shouts, and backing vocals.').",
+                ),
+                io.String.Input(
+                    "lyrics",
+                    multiline=True,
+                    default="",
+                    tooltip="Optional ground-truth lyrics or dialogue transcript. Strongly improves phoneme accuracy on fast rap, slang, or heavy accents.",
+                ),
+                # Advanced
+                io.Float.Input(
+                    "silence_threshold",
+                    default=0.05,
+                    min=0.01,
+                    max=0.50,
+                    step=0.01,
+                    display_mode=io.NumberDisplay.slider,
+                    advanced=True,
+                    tooltip="Voice activity threshold used for local speech-burst and Wav2Vec2 draft anchor extraction.",
+                ),
+                io.Float.Input(
+                    "burst_merge_ms",
+                    default=80.0,
+                    min=20.0,
+                    max=300.0,
+                    step=10.0,
+                    advanced=True,
+                    tooltip="Maximum silence gap (ms) merged inside a single speech_burst anchor.",
+                ),
+            ],
+            outputs=[
+                io.Audio.Output(
+                    display_name="audio_clip",
+                    tooltip="Trimmed AUDIO clip aligned so 0.00s == Frame 0. Wire to Google Gemini's audio_1 (and optionally Voice Lipsync's audio with audio_offset_sec=0).",
+                ),
+                io.String.Output(
+                    display_name="prompt",
+                    tooltip="Self-contained lipsync briefing prompt (13 viseme rules, acoustic timing anchors, user instructions, lyrics, JSON schema). Wire directly to Google Gemini's prompt.",
+                ),
+                io.String.Output(
+                    display_name="draft_json",
+                    tooltip="Raw local acoustic anchor & draft viseme JSON for inspection or debugging.",
+                ),
+                io.String.Output(
+                    display_name="info",
+                    tooltip="Summary of clip duration, frames, draft mode, detected bursts, draft phonemes, and prompt length.",
+                ),
+            ],
+        )
+
+    @classmethod
+    @Wg.node_entry("SYSTMS-POSE · Lipsync LLM Brief")
+    def execute(
+        cls,
+        audio,
+        fps: float = 16.0,
+        total_frames: int = 0,
+        audio_offset_sec: float = 0.0,
+        draft_mode: str = "wav2vec_and_energy",
+        user_instructions: str = "",
+        lyrics: str = "",
+        silence_threshold: float = 0.05,
+        burst_merge_ms: float = 80.0,
+    ) -> io.NodeOutput:
+        audio_clip, prompt, draft_json, preview, st = ELip.build_lipsync_llm_brief(
+            audio=audio,
+            fps=fps,
+            total_frames=total_frames,
+            audio_offset_sec=audio_offset_sec,
+            draft_mode=draft_mode,
+            user_instructions=user_instructions,
+            lyrics=lyrics,
+            silence_threshold=silence_threshold,
+            burst_merge_ms=burst_merge_ms,
+        )
+        info = Wg.info_string(
+            "lipsync_brief",
+            [
+                ("clip", f"{st['clip_s']}s"),
+                ("frames", st["frames"]),
+                ("fps", st["fps"]),
+                ("mode", st["mode"]),
+                ("bursts", st["bursts"]),
+                ("draft_ph", st["draft_events"] if draft_mode == "wav2vec_and_energy" else None),
+                ("dir", "yes" if st["has_instructions"] else None),
+                ("lyrics", "yes" if st["has_lyrics"] else None),
+                ("chars", st["prompt_chars"]),
+            ],
+        )
+        return io.NodeOutput(
+            audio_clip,
+            prompt,
+            draft_json,
+            info,
+            ui=Wg.preview_ui(preview, prefix="systms_pose_lipsync_brief"),
+        )
+
+
+# ============================================================================== 6b. Voice Lipsync
+class SystmsPoseVoiceLipsync(io.ComfyNode):
+    @classmethod
+    def define_schema(cls) -> io.Schema:
+        return io.Schema(
+            node_id="SystmsPoseVoiceLipsync",
+            display_name="SYSTMS-POSE · Voice Lipsync",
+            category=CATEGORY,
+            description=(
+                "Phoneme-accurate speech and vocal lipsync for Sapiens2 raw_308 facial poses. Extracts 50 Hz "
+                "multilingual IPA phonemes via CPU ONNX wav2vec2 (0 MB VRAM) or consumes an optional LLM-refined "
+                "viseme_json script from Google Gemini (briefed by Lipsync LLM Brief) with constrained acoustic "
+                "forced alignment. Applies animation timing (fps-scaled M/B/P plosive seals, visual lead, optional "
+                "animate-on-2s) and sculpts Goliath-308 mouth shapes + TH/L tongue curves."
+            ),
+            search_aliases=Wg.pose_aliases(
+                "lipsync", "lip", "sync", "voice", "speech", "talk", "phoneme", "viseme", "mouth", "tongue", "sing", "llm", "gemini",
+            ),
+            inputs=[
+                io.Custom(Wg.POSE_KEYPOINT).Input(
+                    "base_pose",
+                    tooltip="Single-frame target_pose or multi-frame raw_308 pose sequence to layer lipsync onto.",
+                ),
+                io.Audio.Input(
+                    "audio",
+                    tooltip="ComfyUI AUDIO voice or vocal clip (isolated vocals give the cleanest results over heavy bass/drums).",
+                ),
+                io.Float.Input(
+                    "fps",
+                    default=16.0,
+                    min=1.0,
+                    max=240.0,
+                    step=0.5,
+                    tooltip="Target video frame rate (16 fps standard for Wan 2.2; 24 fps recommended for rapid speech or rap).",
+                ),
+                io.Int.Input(
+                    "total_frames",
+                    default=0,
+                    min=0,
+                    max=10000,
+                    step=1,
+                    tooltip="Output frame count (0 automatically matches base_pose or remaining audio length).",
+                ),
+                io.Combo.Input(
+                    "articulation_style",
+                    options=list(ELip.ARTICULATION_STYLES),
+                    default="animated",
+                    tooltip="animated (recommended): expressive Preston Blair mouth shapes (rolled-in B/P/M, tucked F/V, wide teeth-bar S/Z/EE, flared trumpet SH, tight pinhole OO). natural: subtler dialogue. cartoon: exaggerated shapes.",
+                ),
+                _anim_float(
+                    "mouth_exaggeration", 0.95, 0.2, 2.5, 0.05,
+                    "Scales jaw opening, lip pucker, stretch, and F/V tuck (0.95 = balanced animated default; raise for bigger cartoon shapes).",
+                ),
+                io.Float.Input(
+                    "lead_frames",
+                    default=1.0,
+                    min=-6.0,
+                    max=6.0,
+                    step=0.25,
+                    tooltip="Visual anticipation lead in frames (+1.0 lands mouth shapes slightly ahead of audio so video models stay crisp on syllables).",
+                ),
+                io.Float.Input(
+                    "audio_offset_sec",
+                    default=0.0,
+                    min=0.0,
+                    max=36000.0,
+                    step=0.1,
+                    tooltip="Start time inside the audio clip in seconds (jump straight to a verse or drop).",
+                ),
+                # Advanced
+                io.Combo.Input(
+                    "engine",
+                    options=list(ELip.LIPSYNC_ENGINES),
+                    default="wav2vec2_ipa_onnx",
+                    advanced=True,
+                    tooltip="wav2vec2_ipa_onnx: multilingual IPA phoneme recognizer (~318 MB one-time download, CPU ONNX, 0 VRAM). acoustic_formant: zero-download DSP formant fallback.",
+                ),
+                io.Float.Input(
+                    "coarticulation",
+                    default=0.10,
+                    min=0.0,
+                    max=0.90,
+                    step=0.02,
+                    display_mode=io.NumberDisplay.slider,
+                    advanced=True,
+                    tooltip="Blend softness between adjacent visemes (0.0 = sharpest graphic snap, 0.10 = crisp speech with distinct O/P/SH shapes, 0.4+ = softer blend).",
+                ),
+                io.Float.Input(
+                    "plosive_lock",
+                    default=1.0,
+                    min=0.0,
+                    max=1.0,
+                    step=0.05,
+                    display_mode=io.NumberDisplay.slider,
+                    advanced=True,
+                    tooltip="Holds crisp fps-scaled M/B/P lip seals (~125 ms) so video temporal VAEs do not smear bilabial closures into open shapes.",
+                ),
+                io.Int.Input(
+                    "step_frames",
+                    default=1,
+                    min=1,
+                    max=4,
+                    step=1,
+                    advanced=True,
+                    tooltip="Frame hold stepping (1 = every frame, 2 = animate lipsync on 2s for a graphic stop-motion feel).",
+                ),
+                io.Float.Input(
+                    "silence_threshold",
+                    default=0.05,
+                    min=0.01,
+                    max=0.50,
+                    step=0.01,
+                    display_mode=io.NumberDisplay.slider,
+                    advanced=True,
+                    tooltip="Voice activity gate below which the mouth settles back to neutral rest.",
+                ),
+                io.Boolean.Input(
+                    "envelope_f0_lock",
+                    default=True,
+                    advanced=True,
+                    tooltip="Smoothly ramps frames 0..2 from base_pose so your I2V start frame does not pop if speech starts immediately.",
+                ),
+                _anim_float("mix", 1.0, 0.0, 1.0, 0.02, "Blends lipsync output with base_pose (0 = exact bypass).", advanced=True, slider=True),
+                io.Int.Input(
+                    "start_frame",
+                    default=0,
+                    min=0,
+                    max=1000000,
+                    step=1,
+                    advanced=True,
+                    tooltip="Starting frame offset for chunked renders.",
+                ),
+                io.Combo.Input(
+                    "llm_timing_mode",
+                    options=list(ELip.LLM_TIMING_MODES),
+                    default="forced_align",
+                    advanced=True,
+                    tooltip=(
+                        "Used when viseme_json is connected: forced_align locks the LLM viseme sequence onto the "
+                        "waveform's 50 Hz acoustic probabilities & energy valleys within +/- llm_align_window_ms "
+                        "(keeps ignored ad-libs strictly shut); trust_llm uses the LLM timestamps directly."
+                    ),
+                ),
+                io.Float.Input(
+                    "llm_align_window_ms",
+                    default=160.0,
+                    min=40.0,
+                    max=400.0,
+                    step=10.0,
+                    advanced=True,
+                    tooltip="Maximum timing shift (+/- ms) allowed when llm_timing_mode is forced_align.",
+                ),
+                # Optional external LLM viseme JSON override
+                io.String.Input(
+                    "viseme_json",
+                    optional=True,
+                    force_input=True,
+                    tooltip=(
+                        "Optional viseme JSON string from Google Gemini (briefed by SYSTMS-POSE · Lipsync LLM Brief). "
+                        "Overrides raw Wav2Vec phoneme decoding while keeping all mouth sculpting, plosive lock, and "
+                        "optional acoustic forced alignment. Timestamps are clip-relative (0.00s = Frame 0)."
+                    ),
+                ),
+            ],
+            outputs=[
+                io.Custom(Wg.POSE_KEYPOINT).Output(
+                    display_name="keypoints",
+                    tooltip="Lipsynced Sapiens2 raw_308 pose sequence (with embedded TH/L tongue metadata for Draw Sapiens2 Pose).",
+                ),
+                io.Float.Output(
+                    display_name="speech_energy",
+                    tooltip="0..1 voice energy curve — wire to Face Feature Rig brows or Attach Head Motion pitch for automatic speech acting.",
+                ),
+                io.Float.Output(
+                    display_name="jaw_open",
+                    tooltip="Per-frame jaw openness curve for syncing downstream rigs or effects.",
+                ),
+                io.Float.Output(
+                    display_name="tongue_out",
+                    tooltip="0..1 TH (θ/ð) tongue-between-teeth trigger curve — optionally wire into Draw Sapiens2 Pose tongue_out_curve.",
+                ),
+                io.Float.Output(
+                    display_name="tongue_up",
+                    tooltip="0..1 L raised tongue-tip trigger curve — optionally wire into Draw Sapiens2 Pose tongue_up_curve.",
+                ),
+                io.String.Output(
+                    display_name="viseme_script",
+                    tooltip="Timestamped phoneme-to-viseme breakdown (e.g. '0.32s:TH(θ) | 0.44s:EE(iː) | ...').",
+                ),
+                io.String.Output(
+                    display_name="info",
+                    tooltip="Summary of frames, canvas, engine, phoneme count, TH/L tongue counts, lead, and mix.",
+                ),
+            ],
+        )
+
+    @classmethod
+    @Wg.node_entry("SYSTMS-POSE · Voice Lipsync")
+    def execute(
+        cls,
+        base_pose,
+        audio,
+        fps: float = 16.0,
+        total_frames: int = 0,
+        articulation_style: str = "animated",
+        mouth_exaggeration=0.95,
+        lead_frames: float = 1.0,
+        audio_offset_sec: float = 0.0,
+        engine: str = "wav2vec2_ipa_onnx",
+        coarticulation: float = 0.10,
+        plosive_lock: float = 1.0,
+        step_frames: int = 1,
+        silence_threshold: float = 0.05,
+        envelope_f0_lock: bool = True,
+        mix=1.0,
+        start_frame: int = 0,
+        llm_timing_mode: str = "forced_align",
+        llm_align_window_ms: float = 160.0,
+        viseme_json: str = "",
+    ) -> io.NodeOutput:
+        seq, eng_c, jaw_c, t_out, t_up, script, preview, st = ELip.run_voice_lipsync(
+            base_pose=base_pose,
+            audio=audio,
+            fps=fps,
+            total_frames=total_frames,
+            engine=engine,
+            articulation_style=articulation_style,
+            mouth_exaggeration=mouth_exaggeration,
+            lead_frames=lead_frames,
+            coarticulation=coarticulation,
+            plosive_lock=plosive_lock,
+            step_frames=step_frames,
+            silence_threshold=silence_threshold,
+            audio_offset_sec=audio_offset_sec,
+            envelope_f0_lock=envelope_f0_lock,
+            mix=mix,
+            start_frame=start_frame,
+            viseme_json=viseme_json,
+            llm_timing_mode=llm_timing_mode,
+            llm_align_window_ms=llm_align_window_ms,
+        )
+        info = Wg.info_string(
+            "voice_lipsync",
+            [
+                ("frames", st["frames"]),
+                ("canvas", st["canvas"]),
+                ("engine", st["engine"]),
+                ("style", articulation_style),
+                ("ph", st["events"]),
+                ("ign", st.get("ignored")),
+                ("TH", f"{st['th_frames']}f"),
+                ("L", f"{st['l_frames']}f"),
+                ("lead", st["lead"]),
+                ("step", f"on_{st['step']}s" if st.get("step") else None),
+                ("mix", st["mix"]),
+                ("warn", "; ".join(st["warnings"]) if st["warnings"] else None),
+            ],
+        )
+        return io.NodeOutput(
+            seq, eng_c, jaw_c, t_out, t_up, script, info,
+            ui=Wg.preview_ui(preview, prefix="systms_pose_lipsync"),
+        )
+
+
+# ============================================================================== 7. Ambient Face Life
+class SystmsPoseAmbientFace(io.ComfyNode):
+    @classmethod
+    def define_schema(cls) -> io.Schema:
+        return io.Schema(
+            node_id="SystmsPoseAmbientFace",
+            display_name="SYSTMS-POSE · Ambient Face Life",
+            category=CATEGORY,
+            description=(
+                "Adds subtle, probability-driven living micro-movements to keep a portrait or pose sequence "
+                "genuinely alive: asymmetric blinks & double-blinks, ballistic eye saccades with camera-return "
+                "fixations, eyebrow micro-expressions, subtle lip presses/partings/smirks/quivers, involuntary "
+                "eyelid/cheek/nose micro-tics & flinches, organic breathing & sighs, and depth-guided 3D "
+                "skull-pivot head yaw/pitch/roll drift with eye-leads-head coupling. Includes 12 emotion presets."
+            ),
+            search_aliases=Wg.pose_aliases(
+                "ambient", "idle", "life", "alive", "living", "blink", "saccade", "gaze", "micro",
+                "breath", "breathing", "emotion", "fear", "happy", "nervous", "twitchy", "twitch",
+                "subtle", "head", "yaw", "pitch", "roll",
+            ),
+            inputs=[
+                io.Custom(Wg.POSE_KEYPOINT).Input(
+                    "face_pose",
+                    tooltip="Single-frame target_pose or multi-frame raw_308 pose sequence (layers cleanly on top of Voice Lipsync, Keypose Morph, or Face Feature Rig).",
+                ),
+                io.Combo.Input(
+                    "preset",
+                    options=list(EAmb.AMBIENT_PRESETS),
+                    default="natural_calm",
+                    tooltip=(
+                        "Emotion & acting preset shaping blink cadence, gaze distribution, brow/lip vocabulary, "
+                        "micro-tics, head sharpness, and subtle resting mood. Choose 'custom' for raw linear 0..1 probabilities."
+                    ),
+                ),
+                io.Int.Input(
+                    "total_frames",
+                    default=0,
+                    min=0,
+                    max=10000,
+                    step=1,
+                    tooltip="Output frame count (0 matches face_pose or longest connected curve, defaulting to 81 for a single-frame portrait).",
+                ),
+                io.Float.Input(
+                    "fps",
+                    default=16.0,
+                    min=1.0,
+                    max=240.0,
+                    step=0.5,
+                    tooltip="Target video FPS (16 for Wan 2.2, 24 for LTX 2.5 / MiniMax H3) so blink timing, saccades, and breathing stay physically accurate.",
+                ),
+                io.Int.Input(
+                    "seed",
+                    default=42,
+                    min=0,
+                    max=0x7FFFFFFF,
+                    step=1,
+                    control_after_generate=io.ControlAfterGenerate.fixed,
+                    tooltip="Deterministic seed for all stochastic blinks, glances, micro-expressions, and head drift (chunk-exact across start_frame).",
+                ),
+                # Probability controls (0 = off, 0.5 = preset default, 1.0 = frequent; raw 0..1 in 'custom')
+                _anim_float("blink_prob", 0.50, 0.0, 1.0, 0.02, "Probability of natural asymmetric blinks and double-blinks (0 = off, 0.5 = preset default, 1.0 = frequent).", slider=True),
+                _anim_float("gaze_prob", 0.50, 0.0, 1.0, 0.02, "Probability of ballistic eye saccades and off-camera glances (0 = camera locked, 0.5 = preset default, 1.0 = frequent darts).", slider=True),
+                _anim_float("brow_prob", 0.50, 0.0, 1.0, 0.02, "Probability of subtle eyebrow micro-raises, furrows, worry tilts, and single-brow cocks (0 = off, 0.5 = preset default, 1.0 = frequent).", slider=True),
+                _anim_float("lip_prob", 0.50, 0.0, 1.0, 0.02, "Probability of subtle mouth/lip life — presses, soft exhale partings, micro-smirks, jaw shifts, and quivers (0 = off, 0.5 = preset default, 1.0 = frequent).", slider=True),
+                _anim_float("head_yaw_prob", 0.50, 0.0, 1.0, 0.02, "Probability of subtle 3D skull-pivot head yaw turns and gaze-following glances (0 = off, 0.5 = preset default, 1.0 = active).", slider=True),
+                _anim_float("head_pitch_prob", 0.50, 0.0, 1.0, 0.02, "Probability of subtle 3D head pitch nods, chin tilts, and breathing pitch (0 = off, 0.5 = preset default, 1.0 = active).", slider=True),
+                _anim_float("head_roll_prob", 0.50, 0.0, 1.0, 0.02, "Probability of subtle 3D head roll tilts and relaxed sway (0 = off, 0.5 = preset default, 1.0 = active).", slider=True),
+                _anim_float("twitch_prob", 0.50, 0.0, 1.0, 0.02, "Probability of involuntary micro-tics — eyelid flutters, cheek/corner twitches, nose twitches, and startle flinches (0 = off, 0.5 = preset default, 1.0 = hyper-twitchy).", slider=True),
+                _anim_float("breathing", 0.50, 0.0, 1.0, 0.02, "Continuous asymmetric living breathing rhythm — subtle vertical chest-head rise, nostril flare, and occasional sighs (0 = off, 0.5 = preset default, 1.0 = deep).", slider=True),
+                _anim_float("intensity", 1.0, 0.0, 2.5, 0.05, "Global movement amplitude multiplier when events fire (0.5 = ultra-subtle, 1.0 = natural I2V visibility, 1.8+ = expressive cartoon)."),
+                # Advanced tuning & 3D depth rig controls
+                io.Float.Input(
+                    "pace",
+                    default=1.0,
+                    min=0.25,
+                    max=3.0,
+                    step=0.05,
+                    advanced=True,
+                    tooltip="Global tempo/cadence multiplier on top of the preset (<1 slower contemplative holds, >1 faster jumpier timing).",
+                ),
+                _anim_float("mood_bias", 0.35, 0.0, 1.5, 0.05, "Strength of the preset's subtle resting emotional posture (e.g. wide fear eyes, warm smile corners, furrowed angry brow; 0 = purely neutral rest).", advanced=True, slider=True),
+                io.Float.Input(
+                    "head_max_deg",
+                    default=8.0,
+                    min=0.0,
+                    max=30.0,
+                    step=0.5,
+                    advanced=True,
+                    tooltip="Reference maximum ambient 3D head rotation angle in degrees (scaled per axis by preset and intensity).",
+                ),
+                io.Float.Input(
+                    "eye_head_coupling",
+                    default=0.45,
+                    min=0.0,
+                    max=1.0,
+                    step=0.05,
+                    display_mode=io.NumberDisplay.slider,
+                    advanced=True,
+                    tooltip="Biomechanical coupling: head follows off-center eye saccades ~2-4 frames later and large eye shifts boost blink probability.",
+                ),
+                io.Float.Input(
+                    "asymmetry",
+                    default=0.30,
+                    min=0.0,
+                    max=1.0,
+                    step=0.05,
+                    display_mode=io.NumberDisplay.slider,
+                    advanced=True,
+                    tooltip="Natural organic left/right asymmetry across blinks, brows, smirks, and unilateral tics (0 = strictly symmetrical).",
+                ),
+                io.Boolean.Input(
+                    "respect_existing_mouth",
+                    default=True,
+                    advanced=True,
+                    tooltip="Automatically softens ambient lip presses/partings whenever face_pose already opens its mouth (safe layering after Voice Lipsync).",
+                ),
+                io.Float.Input(
+                    "depth_strength",
+                    default=1.0,
+                    min=0.0,
+                    max=2.5,
+                    step=0.05,
+                    advanced=True,
+                    tooltip="3D facial depth relief multiplier for ambient head turns (0 = flat card, 1.0 = anatomical 3D relief).",
+                ),
+                io.Boolean.Input(
+                    "invert_depth",
+                    default=False,
+                    advanced=True,
+                    tooltip="Enable if depth_map uses black=near instead of white=near (Depth Anything / MoGe-2 use white=near).",
+                ),
+                io.Boolean.Input(
+                    "reconstruct_hidden_ear",
+                    default=True,
+                    advanced=True,
+                    tooltip="Mirrors the visible ear in 3D skull space so occluded ears emerge cleanly during ambient head turns.",
+                ),
+                io.Boolean.Input(
+                    "hide_occluded_ear",
+                    default=True,
+                    advanced=True,
+                    tooltip="Smoothly fades out the far ear behind the cheek on larger yaw turns.",
+                ),
+                io.Boolean.Input(
+                    "envelope_f0_lock",
+                    default=True,
+                    advanced=True,
+                    tooltip="Smoothly ramps ambient motion in over frames 0..4 so frame 0 matches your I2V start portrait bit-exact with zero jump.",
+                ),
+                _anim_float("mix", 1.0, 0.0, 1.0, 0.02, "Blends ambient motion with face_pose (0 = exact bypass).", advanced=True, slider=True),
+                io.Int.Input("start_frame", default=0, min=0, max=1000000, step=1, advanced=True, tooltip="Starting global frame offset for chunk-exact batched renders."),
+                # Optional external inputs
+                io.Image.Input(
+                    "depth_map",
+                    optional=True,
+                    tooltip="Optional portrait depth map IMAGE (Depth Anything, MoGe-2, or Sapiens2) for subject-accurate 3D parallax during ambient head turns.",
+                ),
+                io.Float.Input(
+                    "activity_driver",
+                    optional=True,
+                    force_input=True,
+                    tooltip="Optional 0..1+ FLOAT curve dynamically scaling overall ambient event probability over time (e.g. ramp tension up or quiet movement during beats).",
+                ),
+            ],
+            outputs=[
+                io.Custom(Wg.POSE_KEYPOINT).Output(
+                    display_name="keypoints",
+                    tooltip="Ambiently animated Sapiens2 raw_308 pose sequence.",
+                ),
+                io.Float.Output(
+                    display_name="blink_curve",
+                    tooltip="Per-frame 0..1 blink closure curve for syncing downstream effects or diagnostics.",
+                ),
+                io.Float.Output(
+                    display_name="gaze_x_out",
+                    tooltip="Per-frame horizontal eye gaze curve (-1..+1).",
+                ),
+                io.Float.Output(
+                    display_name="yaw_out",
+                    tooltip="Per-frame ambient 3D head yaw curve (degrees).",
+                ),
+                io.Float.Output(
+                    display_name="pitch_out",
+                    tooltip="Per-frame ambient 3D head pitch curve (degrees).",
+                ),
+                io.Float.Output(
+                    display_name="roll_out",
+                    tooltip="Per-frame ambient 3D head roll curve (degrees).",
+                ),
+                io.String.Output(
+                    display_name="prompt_hint",
+                    tooltip="Suggested prompt snippet describing the active emotion preset & ambient micro-movements. Append to your video model prompt.",
+                ),
+                io.String.Output(
+                    display_name="info",
+                    tooltip="Summary of frames, preset, seed, depth mode, fired event counts, head angle ranges, and mix.",
+                ),
+            ],
+        )
+
+    @classmethod
+    @Wg.node_entry("SYSTMS-POSE · Ambient Face Life")
+    def execute(
+        cls,
+        face_pose,
+        preset: str = "natural_calm",
+        total_frames: int = 0,
+        fps: float = 16.0,
+        seed: int = 42,
+        blink_prob=0.50,
+        gaze_prob=0.50,
+        brow_prob=0.50,
+        lip_prob=0.50,
+        head_yaw_prob=0.50,
+        head_pitch_prob=0.50,
+        head_roll_prob=0.50,
+        twitch_prob=0.50,
+        breathing=0.50,
+        intensity=1.0,
+        pace: float = 1.0,
+        mood_bias=0.35,
+        head_max_deg: float = 8.0,
+        eye_head_coupling: float = 0.45,
+        asymmetry: float = 0.30,
+        respect_existing_mouth: bool = True,
+        depth_strength: float = 1.0,
+        invert_depth: bool = False,
+        reconstruct_hidden_ear: bool = True,
+        hide_occluded_ear: bool = True,
+        envelope_f0_lock: bool = True,
+        mix=1.0,
+        start_frame: int = 0,
+        depth_map=None,
+        activity_driver=None,
+    ) -> io.NodeOutput:
+        seq, bl_c, gx_c, y_c, p_c, r_c, hint, preview, st = EAmb.run_ambient_face(
+            face_pose=face_pose,
+            preset=preset,
+            total_frames=total_frames,
+            fps=fps,
+            seed=seed,
+            blink_prob=blink_prob,
+            gaze_prob=gaze_prob,
+            brow_prob=brow_prob,
+            lip_prob=lip_prob,
+            head_yaw_prob=head_yaw_prob,
+            head_pitch_prob=head_pitch_prob,
+            head_roll_prob=head_roll_prob,
+            twitch_prob=twitch_prob,
+            breathing=breathing,
+            intensity=intensity,
+            pace=pace,
+            mood_bias=mood_bias,
+            head_max_deg=head_max_deg,
+            eye_head_coupling=eye_head_coupling,
+            asymmetry=asymmetry,
+            respect_existing_mouth=respect_existing_mouth,
+            depth_map=depth_map,
+            depth_strength=depth_strength,
+            invert_depth=invert_depth,
+            reconstruct_hidden_ear=reconstruct_hidden_ear,
+            hide_occluded_ear=hide_occluded_ear,
+            envelope_f0_lock=envelope_f0_lock,
+            mix=mix,
+            start_frame=start_frame,
+            activity_driver=activity_driver,
+            make_preview=True,
+        )
+        info = Wg.info_string(
+            "ambient_face",
+            [
+                ("frames", st["frames"]),
+                ("fps", st["fps"]),
+                ("canvas", st["canvas"]),
+                ("preset", st["preset"]),
+                ("seed", st["seed"]),
+                ("depth", st.get("depth")),
+                ("ear_synth", st.get("ear_synth")),
+                ("events", f"bl={st['blinks']} gz={st['saccades']} br={st['brows']} lp={st['lips']} tw={st['twitches']}"),
+                ("yaw", st.get("yaw_range")),
+                ("pitch", st.get("pitch_range")),
+                ("roll", st.get("roll_range")),
+                ("mix", st["mix"]),
+                ("warn", "; ".join(st["warnings"]) if st["warnings"] else None),
+            ],
+        )
+        return io.NodeOutput(
+            seq, bl_c, gx_c, y_c, p_c, r_c, hint, info,
+            ui=Wg.preview_ui(preview, prefix="systms_pose_ambient"),
+        )
+
+
 V3_NODES = [
     SystmsPoseFaceBank,
     SystmsPoseFaceMorph,
     SystmsPoseFaceMixer,
     SystmsPoseFaceRig,
     SystmsPoseFaceFX,
+    SystmsPoseLipsyncBrief,
+    SystmsPoseVoiceLipsync,
+    SystmsPoseAmbientFace,
 ]

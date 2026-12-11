@@ -5,7 +5,7 @@ import math
 import numpy as np
 import torch
 
-from .goliath308 import KP_COLORS
+from .goliath308 import KP_COLORS, SAPIENS2_SKELETON
 
 try:
     import cv2
@@ -169,6 +169,15 @@ def plot_bank_contact_sheet(
         ox = (tile_w - nw) // 2
         oy = 20 + (tile_h - 20 - nh) // 2
         tile[oy:oy + nh, ox:ox + nw] = resized
+
+        # Draw body skeleton when body landmarks are active, plus face dots 70..307
+        if sc[5] >= 0.25 and sc[6] >= 0.25 and sc[9] >= 0.25 and cv2 is not None:
+            for a, b, col in SAPIENS2_SKELETON:
+                if sc[a] < 0.25 or sc[b] < 0.25:
+                    continue
+                p1 = (int(round(kps[a, 0] * scale)) + ox, int(round(kps[a, 1] * scale)) + oy)
+                p2 = (int(round(kps[b, 0] * scale)) + ox, int(round(kps[b, 1] * scale)) + oy)
+                cv2.line(tile, p1, p2, col, 1, lineType=cv2.LINE_AA)
 
         # Draw face dots 70..307
         dot_r = 1 if min(nw, nh) < 150 else 2

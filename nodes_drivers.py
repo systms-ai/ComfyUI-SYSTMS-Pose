@@ -124,8 +124,9 @@ class SystmsPoseCurveShaper(io.ComfyNode):
             category=CATEGORY,
             description=(
                 "Inline curve tweaker placed between Music Band Drivers (or any FLOAT curve) and Face Feature Rig, "
-                "Face Motion FX, or Attach Head Motion. Scales per-feature strength, inverts or triggers on drops, "
-                "and converts 0..1 pulses into bipolar (-1..+1) left/right alternation for gaze, mouth shift, and head yaw/roll."
+                "Face Motion FX, Attach Head Motion, Ambient Face Life, or Camera Motion. Scales per-feature strength, "
+                "inverts or triggers on drops, and converts 0..1 pulses into bipolar (-1..+1) left/right alternation "
+                "for gaze, mouth shift, and head yaw/roll."
             ),
             search_aliases=Wg.pose_aliases(
                 "shaper", "tweak", "curve", "bipolar", "invert", "flip", "scale", "strength",
@@ -151,16 +152,16 @@ class SystmsPoseCurveShaper(io.ComfyNode):
                 io.Float.Input(
                     "strength",
                     default=1.0,
-                    min=-60.0,
-                    max=60.0,
+                    min=-1080.0,
+                    max=1080.0,
                     step=0.05,
                     tooltip="Output multiplier (negative flips direction; use 10..25 to drive Attach Head Motion angles directly in degrees).",
                 ),
                 io.Float.Input(
                     "bias",
                     default=0.0,
-                    min=-60.0,
-                    max=60.0,
+                    min=-1080.0,
+                    max=1080.0,
                     step=0.02,
                     tooltip="Resting offset added after scaling.",
                 ),

@@ -6,6 +6,7 @@ GPU inference on sapiens2_1b_pose.safetensors.
 """
 from __future__ import annotations
 
+import colorsys
 import math
 from typing import Any
 
@@ -119,6 +120,111 @@ LOWER_FACE_INDICES: list[int] = sorted(set(GROUPS["mouth_all"] + GROUPS["nose_ba
 FACE_CORE_INDICES: list[int] = list(range(70, 220))
 FACE_NO_EARS_INDICES: list[int] = list(range(70, 220)) + list(range(272, 308))
 FACE_ALL_INDICES: list[int] = list(range(70, 308))
+
+# Full-body Goliath-308 <-> OpenPose-18 mapping & canonical DWPose rainbow colors
+# OP18 order: 0:nose, 1:neck(69), 2:R_sh(6), 3:R_el(8), 4:R_wr(41), 5:L_sh(5), 6:L_el(7), 7:L_wr(62),
+#             8:R_hip(10), 9:R_kn(12), 10:R_an(14), 11:L_hip(9), 12:L_kn(11), 13:L_an(13),
+#             14:R_eye(2), 15:L_eye(1), 16:R_ear(4), 17:L_ear(3)
+GOLIATH_TO_OP18: tuple[int, ...] = (0, 69, 6, 8, 41, 5, 7, 62, 10, 12, 14, 9, 11, 13, 2, 1, 4, 3)
+
+# OpenPose BODY_25 inserts MidHip at index 8 (no single Goliath slot -> -1), shifting
+# hips/legs/eyes/ears by +1 relative to COCO_18 and appending 6 foot keypoints at 19..24.
+GOLIATH_TO_BODY25: tuple[int, ...] = (
+    0, 69, 6, 8, 41, 5, 7, 62, -1,
+    10, 12, 14, 9, 11, 13,
+    2, 1, 4, 3,
+    15, 16, 17, 18, 19, 20,
+)
+
+DWPOSE_BODY_EDGES: tuple[tuple[int, int, tuple[int, int, int]], ...] = (
+    (1, 2, (255, 0, 0)),     # neck -> R_sh
+    (1, 5, (255, 85, 0)),    # neck -> L_sh
+    (2, 3, (255, 170, 0)),   # R_sh -> R_el
+    (3, 4, (255, 255, 0)),   # R_el -> R_wr
+    (5, 6, (170, 255, 0)),   # L_sh -> L_el
+    (6, 7, (85, 255, 0)),    # L_el -> L_wr
+    (1, 8, (0, 255, 0)),     # neck -> R_hip
+    (8, 9, (0, 255, 85)),    # R_hip -> R_kn
+    (9, 10, (0, 255, 170)),  # R_kn -> R_an
+    (1, 11, (0, 255, 255)),  # neck -> L_hip
+    (11, 12, (0, 170, 255)), # L_hip -> L_kn
+    (12, 13, (0, 85, 255)),  # L_kn -> L_an
+    (1, 0, (0, 0, 255)),     # neck -> nose
+    (0, 14, (85, 0, 255)),   # nose -> R_eye
+    (14, 16, (170, 0, 255)), # R_eye -> R_ear
+    (0, 15, (255, 0, 255)),  # nose -> L_eye
+    (15, 17, (255, 0, 170)), # L_eye -> L_ear
+)
+
+DWPOSE_KP_COLORS: tuple[tuple[int, int, int], ...] = (
+    (255, 0, 0), (255, 85, 0), (255, 170, 0), (255, 255, 0), (170, 255, 0),
+    (85, 255, 0), (0, 255, 0), (0, 255, 85), (0, 255, 170), (0, 255, 255),
+    (0, 170, 255), (0, 85, 255), (0, 0, 255), (85, 0, 255),
+    (170, 0, 255), (255, 0, 255), (255, 0, 170), (255, 0, 85),
+)
+
+
+def _build_hand_edges(start: int, wrist: int) -> tuple[tuple[int, int, tuple[int, int, int]], ...]:
+    edges: list[tuple[int, int, tuple[int, int, int]]] = []
+    idx = 0
+    for f in range(5):
+        base = start + f * 4
+        chain = (wrist, base + 3, base + 2, base + 1, base)
+        for j in range(4):
+            r, g, b = colorsys.hsv_to_rgb(idx / 20.0, 1.0, 1.0)
+            edges.append((chain[j], chain[j + 1], (int(r * 255), int(g * 255), int(b * 255))))
+            idx += 1
+    return tuple(edges)
+
+
+HAND_R_EDGES = _build_hand_edges(21, 41)
+HAND_L_EDGES = _build_hand_edges(42, 62)
+FOOT_EDGES_L: tuple[tuple[int, int, tuple[int, int, int]], ...] = (
+    (13, 15, (0, 170, 255)),
+    (13, 16, (0, 120, 255)),
+    (13, 17, (0, 85, 255)),
+)
+FOOT_EDGES_R: tuple[tuple[int, int, tuple[int, int, int]], ...] = (
+    (14, 18, (0, 255, 170)),
+    (14, 19, (0, 255, 120)),
+    (14, 20, (0, 255, 85)),
+)
+
+R_HAND_FINGER_IDS: list[int] = list(range(21, 41))  # 41 is right wrist
+L_HAND_FINGER_IDS: list[int] = list(range(42, 62))  # 62 is left wrist
+R_HAND_ALL_IDS: list[int] = list(range(21, 42))
+L_HAND_ALL_IDS: list[int] = list(range(42, 63))
+R_FOOT_IDS: list[int] = [18, 19, 20]                # 14 is right ankle
+L_FOOT_IDS: list[int] = [15, 16, 17]                # 13 is left ankle
+HEAD_AND_FACE_IDS: list[int] = [0, 1, 2, 3, 4] + list(range(70, 308))
+BODY_CORE_IDS: list[int] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 41, 62, 69]
+
+# Full-body anatomical region index lookup (used by Body Morph & Pose Merge)
+BODY_REGION_INDICES: dict[str, list[int]] = {
+    "face": list(range(70, 308)),
+    "head": HEAD_AND_FACE_IDS,
+    "torso": [5, 6, 9, 10, 67, 68, 69],
+    "left_arm": [5, 7, 62, 63, 65, 67] + L_HAND_FINGER_IDS,
+    "right_arm": [6, 8, 41, 64, 66, 68] + R_HAND_FINGER_IDS,
+    "arms": [5, 6, 7, 8, 41, 62, 63, 64, 65, 66, 67, 68] + L_HAND_FINGER_IDS + R_HAND_FINGER_IDS,
+    "left_hand": L_HAND_ALL_IDS,
+    "right_hand": R_HAND_ALL_IDS,
+    "hands": L_HAND_ALL_IDS + R_HAND_ALL_IDS,
+    "left_leg": [9, 11, 13] + L_FOOT_IDS,
+    "right_leg": [10, 12, 14] + R_FOOT_IDS,
+    "legs": [9, 10, 11, 12, 13, 14] + L_FOOT_IDS + R_FOOT_IDS,
+    "upper_body": HEAD_AND_FACE_IDS + [5, 6, 7, 8, 41, 62, 63, 64, 65, 66, 67, 68, 69] + L_HAND_FINGER_IDS + R_HAND_FINGER_IDS,
+    "body": list(range(0, 70)),
+    "all": list(range(0, 308)),
+}
+
+# Face landmark subset for classic DWPose white-dot face rendering
+DWPOSE_FACE_SUBSET: list[int] = sorted(set(
+    GROUPS["r_brow_upper"] + GROUPS["l_brow_upper"] +
+    GROUPS["nose_bridge"] + GROUPS["nose_base"] +
+    [96, 97, 102, 106, 150, 155, 120, 121, 126, 130, 167, 172] +
+    list(range(188, 220, 2)) + [76, 77]
+))
 
 PUPIL_MODES = ("derive_from_iris", "hide", "passthrough")
 
@@ -306,8 +412,9 @@ def _select_person(people: list[dict], person_index: int = 0) -> dict | None:
 def parse_pose_keypoints(pose_keypoints: Any, person_index: int = 0) -> tuple[np.ndarray, np.ndarray, int, int, str]:
     """Parse ComfyUI POSE_KEYPOINT (list of frame dicts or single frame dict) into:
       (kps [T, 308, 2] float32, scores [T, 308] float32, canvas_w, canvas_h, fmt)
-    Supports native Sapiens2 raw_308 directly, and maps OpenPose-18+face70 cleanly into Goliath-308
-    head anchors so driving videos from DWPose/SDPose/OpenPose also work in Attach Head Motion."""
+    Supports native Sapiens2 raw_308 directly, and maps OpenPose COCO_18 or BODY_25
+    (with optional face/hand/foot landmarks) into Goliath-308 anchors so driving videos
+    from DWPose/SDPose/OpenPose also work in Attach Head Motion."""
     if pose_keypoints is None:
         raise ValueError("pose_keypoints is None")
     if isinstance(pose_keypoints, dict):
@@ -365,7 +472,7 @@ def parse_pose_keypoints(pose_keypoints: Any, person_index: int = 0) -> tuple[np
                 fmt = "raw_308"
                 continue
 
-        # Fallback: OpenPose / DWPose / SDPose (map head/body + dlib-68 face anchors into 308 slots)
+        # Fallback: OpenPose / DWPose / SDPose (map full 18 body + 6 feet + 42 hands + 68 face)
         pk = person.get("pose_keypoints_2d")
         if pk:
             arr = np.asarray(pk, dtype=np.float32).reshape(-1, 3)
@@ -376,16 +483,57 @@ def parse_pose_keypoints(pose_keypoints: Any, person_index: int = 0) -> tuple[np
             else:
                 arr[:, 0] *= sx
                 arr[:, 1] *= sy
-            # OP18 -> Goliath body indices: nose=0, neck=69, r_sh=6, l_sh=5, r_eye=2, l_eye=1, r_ear=4, l_ear=3
-            op_map = [(0, 0), (1, 69), (2, 6), (5, 5), (14, 2), (15, 1), (16, 4), (17, 3)]
-            for op_i, g_i in op_map:
-                if op_i < arr.shape[0]:
+            op_map = GOLIATH_TO_BODY25 if arr.shape[0] == 25 else GOLIATH_TO_OP18
+            for op_i, g_i in enumerate(op_map):
+                if g_i >= 0 and op_i < arr.shape[0]:
                     kps[t, g_i] = arr[op_i, :2]
                     scores[t, g_i] = arr[op_i, 2]
             if arr.shape[0] > 0:
                 kps[t, 178] = arr[0, :2]
                 scores[t, 178] = arr[0, 2]
+            # Derive acromion/olecranon helper slots if missing
+            if scores[t, 5] > 0.1 and scores[t, 67] < 0.05:
+                kps[t, 67], scores[t, 67] = kps[t, 5], scores[t, 5]
+            if scores[t, 6] > 0.1 and scores[t, 68] < 0.05:
+                kps[t, 68], scores[t, 68] = kps[t, 6], scores[t, 6]
             fmt = "openpose"
+
+        ftk = person.get("foot_keypoints_2d")
+        if ftk:
+            ft_arr = np.asarray(ftk, dtype=np.float32).reshape(-1, 3)
+            v = ft_arr[:, 2] > 1e-4
+            if np.any(v) and float(np.max(np.abs(ft_arr[v, :2]))) <= 1.5:
+                ft_arr[:, 0] *= float(cw)
+                ft_arr[:, 1] *= float(ch)
+            else:
+                ft_arr[:, 0] *= sx
+                ft_arr[:, 1] *= sy
+            for fi_i in range(min(6, ft_arr.shape[0])):
+                kps[t, 15 + fi_i] = ft_arr[fi_i, :2]
+                scores[t, 15 + fi_i] = ft_arr[fi_i, 2]
+
+        for h_key, start_g, wrist_g in (("hand_right_keypoints_2d", 21, 41), ("hand_left_keypoints_2d", 42, 62)):
+            hk = person.get(h_key)
+            if hk:
+                h_arr = np.asarray(hk, dtype=np.float32).reshape(-1, 3)
+                v = h_arr[:, 2] > 1e-4
+                if np.any(v) and float(np.max(np.abs(h_arr[v, :2]))) <= 1.5:
+                    h_arr[:, 0] *= float(cw)
+                    h_arr[:, 1] *= float(ch)
+                else:
+                    h_arr[:, 0] *= sx
+                    h_arr[:, 1] *= sy
+                if h_arr.shape[0] >= 21:
+                    if h_arr[0, 2] > scores[t, wrist_g]:
+                        kps[t, wrist_g] = h_arr[0, :2]
+                        scores[t, wrist_g] = h_arr[0, 2]
+                    # OP hand order: 0=wrist, then 5 fingers × 4 joints (CMC->tip) -> Goliath base+3..base
+                    for f_i in range(5):
+                        g_base = start_g + f_i * 4
+                        op_base = 1 + f_i * 4
+                        for j_i, g_off in enumerate((3, 2, 1, 0)):
+                            kps[t, g_base + g_off] = h_arr[op_base + j_i, :2]
+                            scores[t, g_base + g_off] = h_arr[op_base + j_i, 2]
 
         fk = person.get("face_keypoints_2d")
         if fk:
@@ -423,3 +571,129 @@ def build_raw308_sequence(kps_seq: np.ndarray, sc_seq: np.ndarray, canvas_w: int
     """Build a list of ComfyUI-Sapiens2 raw_308 POSE_KEYPOINT frame dicts from [T, 308, 2] + [T, 308]."""
     T = int(kps_seq.shape[0])
     return [build_raw308_frame(kps_seq[t], sc_seq[t], canvas_w, canvas_h) for t in range(T)]
+
+
+def ensure_neck_valid(kps: np.ndarray, sc: np.ndarray) -> None:
+    """Ensure neck slot (69) is populated from shoulders (5, 6) if missing/low confidence."""
+    if sc[69] < 0.20 and sc[5] >= 0.20 and sc[6] >= 0.20:
+        kps[69] = 0.5 * (kps[5] + kps[6])
+        sc[69] = float(min(sc[5], sc[6]))
+
+
+def body_frame(kps: np.ndarray, sc: np.ndarray) -> dict[str, Any]:
+    """Compute canonical full-body measurements and anchor points from a Goliath-308 frame."""
+    has_l_sh, has_r_sh = sc[5] >= 0.2, sc[6] >= 0.2
+    has_l_hip, has_r_hip = sc[9] >= 0.2, sc[10] >= 0.2
+    if has_l_sh and has_r_sh:
+        chest = 0.5 * (kps[5] + kps[6])
+        sh_w = max(16.0, float(np.linalg.norm(kps[5] - kps[6])))
+    else:
+        valid = np.where(sc[:70] >= 0.2)[0]
+        pts = kps[valid] if len(valid) >= 2 else kps[70:220]
+        chest = pts.mean(axis=0)
+        sh_w = max(24.0, float(np.ptp(pts[:, 0])) * 0.45)
+
+    if has_l_hip and has_r_hip:
+        pelvis = 0.5 * (kps[9] + kps[10])
+    else:
+        pelvis = chest + np.array([0.0, sh_w * 1.45], dtype=np.float32)
+
+    neck = kps[69].copy() if sc[69] >= 0.2 else chest.copy()
+    torso_h = max(20.0, float(np.linalg.norm(chest - pelvis)))
+
+    foot_ys = [float(kps[i, 1]) for i in (13, 14, 15, 16, 17, 18, 19, 20) if sc[i] >= 0.2]
+    feet_y = max(foot_ys) if foot_ys else float(pelvis[1] + torso_h * 1.65)
+    ankle_ys = [float(kps[i, 1]) for i in (13, 14) if sc[i] >= 0.2]
+    ankle_y = float(np.mean(ankle_ys)) if ankle_ys else (feet_y - 0.12 * sh_w)
+
+    face_valid = np.where(sc[70:220] >= 0.2)[0] + 70
+    if len(face_valid) >= 5:
+        head_y = float(np.min(kps[face_valid, 1])) - 0.15 * sh_w
+    elif sc[0] >= 0.2:
+        head_y = float(kps[0, 1]) - 0.28 * sh_w
+    else:
+        head_y = float(neck[1]) - 0.55 * sh_w
+
+    body_h = max(60.0, feet_y - head_y)
+    return {
+        "pelvis": pelvis.astype(np.float32),
+        "chest": chest.astype(np.float32),
+        "neck": neck.astype(np.float32),
+        "sh_w": sh_w,
+        "torso_h": torso_h,
+        "feet_y": feet_y,
+        "ankle_y": ankle_y,
+        "head_y": head_y,
+        "body_h": body_h,
+    }
+
+
+def attach_rigid_group(
+    kps_out: np.ndarray,
+    kps0: np.ndarray,
+    anchor_a: int,
+    anchor_b: int,
+    group_ids: list[int],
+    scale_override: float | None = None,
+) -> None:
+    """Rigidly transform child landmarks (hands, feet, face/head) to follow bone (anchor_a -> anchor_b)."""
+    v0 = kps0[anchor_b] - kps0[anchor_a]
+    v1 = kps_out[anchor_b] - kps_out[anchor_a]
+    l0 = float(np.linalg.norm(v0))
+    l1 = float(np.linalg.norm(v1))
+    if l0 < 1e-3 or l1 < 1e-3:
+        delta = kps_out[anchor_b] - kps0[anchor_b]
+        kps_out[group_ids] = kps0[group_ids] + delta[None, :]
+        return
+    da = math.atan2(float(v1[1]), float(v1[0])) - math.atan2(float(v0[1]), float(v0[0]))
+    ca, sa = math.cos(da), math.sin(da)
+    sc = float(scale_override) if scale_override is not None else float(np.clip(l1 / l0, 0.55, 1.85))
+    rel = kps0[group_ids] - kps0[anchor_b][None, :]
+    rx = (rel[:, 0] * ca - rel[:, 1] * sa) * sc
+    ry = (rel[:, 0] * sa + rel[:, 1] * ca) * sc
+    kps_out[group_ids, 0] = kps_out[anchor_b, 0] + rx
+    kps_out[group_ids, 1] = kps_out[anchor_b, 1] + ry
+
+
+def solve_2bone_ik(
+    root: np.ndarray,
+    mid_orig: np.ndarray,
+    end_orig: np.ndarray,
+    end_target: np.ndarray,
+    L1: float,
+    L2: float,
+    pole_hint: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Exact 2D 2-bone analytic IK preserving original bend pole (knees/elbows never flip)."""
+    d_vec = end_target - root
+    dist = float(np.linalg.norm(d_vec))
+    max_reach = max(1e-3, (L1 + L2) * 0.998)
+    min_reach = max(1e-3, abs(L1 - L2) + 1e-3)
+    if dist < 1e-5:
+        return mid_orig.copy().astype(np.float32), end_target.copy().astype(np.float32)
+    d_clamped = float(np.clip(dist, min_reach, max_reach))
+    dir_u = d_vec / dist
+    end_out = root + dir_u * d_clamped
+    cos_a = float(np.clip((L1 * L1 + d_clamped * d_clamped - L2 * L2) / max(1e-6, 2.0 * L1 * d_clamped), -1.0, 1.0))
+    sin_a = math.sqrt(max(0.0, 1.0 - cos_a * cos_a))
+    perp = np.array([-dir_u[1], dir_u[0]], dtype=np.float32)
+    ref_v = pole_hint if pole_hint is not None else (mid_orig - root)
+    side = 1.0 if float(np.dot(ref_v, perp)) >= 0.0 else -1.0
+    mid_out = root + (dir_u * cos_a + perp * (side * sin_a)) * L1
+    return mid_out.astype(np.float32), end_out.astype(np.float32)
+
+
+def preserve_frame_meta(src_pose: Any, dst_seq: list[dict[str, Any]], keys: tuple[str, ...] = ("systms_tongue", "systms_body_3d", "systms_bone_curves")) -> None:
+    """Carry forward non-breaking optional SYSTMS metadata dicts across chained pose nodes."""
+    src_frames = src_pose["frames"] if (isinstance(src_pose, dict) and "frames" in src_pose) else (
+        [src_pose] if isinstance(src_pose, dict) else (list(src_pose) if isinstance(src_pose, (list, tuple)) else [])
+    )
+    if not src_frames:
+        return
+    for fi, dst_fr in enumerate(dst_seq):
+        src_fr = src_frames[min(fi, len(src_frames) - 1)]
+        if not isinstance(src_fr, dict):
+            continue
+        for k in keys:
+            if k in src_fr and k not in dst_fr:
+                dst_fr[k] = src_fr[k]

@@ -1,5 +1,5 @@
-"""SYSTMS-POSE nodes_render -- Draw Sapiens2 Pose (exact coloured dots + alignment overlay;
-ComfyUI Nodes 2.0 / V3 schema)."""
+"""SYSTMS-POSE nodes_render -- Draw Sapiens2 Pose (exact coloured dots + tongue silhouette hints +
+alignment overlay; ComfyUI Nodes 2.0 / V3 schema)."""
 from __future__ import annotations
 
 from comfy_api.latest import io
@@ -20,14 +20,17 @@ class SystmsPoseDrawSapiens2(io.ComfyNode):
             category=CATEGORY,
             description=(
                 "Renders Sapiens2 raw_308 POSE_KEYPOINT sequences as coloured-dot control frames ready for "
-                "Wan 2.2 Fun VACE / Fun Control, LTX 2.5, or MiniMax H3, with an optional alignment overlay."
+                "Wan 2.2 Fun VACE / Fun Control, LTX 2.5, or MiniMax H3, with optional TH/L tongue silhouette "
+                "hints (from Voice Lipsync) and an alignment overlay."
             ),
-            search_aliases=Wg.pose_aliases("draw", "render", "dots", "sapiens2", "vace", "control", "preview"),
+            search_aliases=Wg.pose_aliases("draw", "render", "dots", "sapiens2", "vace", "control", "preview", "tongue"),
             inputs=[
                 io.Custom(Wg.POSE_KEYPOINT).Input(
                     "keypoints",
                     tooltip="Sapiens2 raw_308 pose sequence from any SYSTMS-POSE node or Sapiens2Pose.",
                 ),
+                # NOTE: Keep the original 6 v0.1.0 widgets FIRST in exact positional order so saved
+                # v0.1.0 workflows load with zero widgets_values shift. Append new widgets after bg_opacity.
                 io.Combo.Input(
                     "draw_region",
                     options=list(EDraw.DRAW_REGIONS),
@@ -42,7 +45,7 @@ class SystmsPoseDrawSapiens2(io.ComfyNode):
                     step=0.5,
                     tooltip="Dot size (scales with frame resolution when scale_radius_to_res is enabled, or exact pixels when off).",
                 ),
-                # Advanced
+                # Advanced (v0.1.0 order preserved)
                 io.Boolean.Input(
                     "scale_radius_to_res",
                     default=True,
@@ -76,10 +79,40 @@ class SystmsPoseDrawSapiens2(io.ComfyNode):
                     advanced=True,
                     tooltip="Brightness of preview_bg behind the dots in preview_overlay.",
                 ),
+                # v0.2.0 additions (appended after v0.1.0 widgets for backward compatibility)
+                io.Combo.Input(
+                    "tongue_hint",
+                    options=list(EDraw.TONGUE_HINT_MODES),
+                    default="off",
+                    tooltip="Optional anatomical tongue silhouette painted behind mouth dots on TH and L phonemes (reads metadata from Voice Lipsync or explicit tongue curves). crisp_pink is validated for Wan 2.2 Fun VACE.",
+                ),
+                io.Float.Input(
+                    "tongue_opacity",
+                    default=0.90,
+                    min=0.0,
+                    max=1.0,
+                    step=0.05,
+                    display_mode=io.NumberDisplay.slider,
+                    advanced=True,
+                    tooltip="Opacity of the tongue silhouette when tongue_hint is enabled (0.90 recommended for crisp_pink).",
+                ),
+                # Optional external inputs (preview_bg kept first to preserve v0.1.0 slot index)
                 io.Image.Input(
                     "preview_bg",
                     optional=True,
                     tooltip="Optional portrait or video frame composited behind dots in preview_overlay for checking alignment.",
+                ),
+                io.Float.Input(
+                    "tongue_out_curve",
+                    optional=True,
+                    force_input=True,
+                    tooltip="Optional 0..1 curve overriding embedded TH tongue-out metadata from Voice Lipsync.",
+                ),
+                io.Float.Input(
+                    "tongue_up_curve",
+                    optional=True,
+                    force_input=True,
+                    tooltip="Optional 0..1 curve overriding embedded L tongue-up metadata from Voice Lipsync.",
                 ),
             ],
             outputs=[
@@ -109,7 +142,11 @@ class SystmsPoseDrawSapiens2(io.ComfyNode):
         score_threshold: float = 0.25,
         pupil_mode: str = "derive_from_iris",
         bg_opacity: float = 0.45,
+        tongue_hint: str = "off",
+        tongue_opacity: float = 0.90,
         preview_bg=None,
+        tongue_out_curve=None,
+        tongue_up_curve=None,
     ) -> io.NodeOutput:
         pose_img, overlay_img, st = EDraw.render_sapiens2_pose(
             keypoints=keypoints,
@@ -121,6 +158,10 @@ class SystmsPoseDrawSapiens2(io.ComfyNode):
             preview_bg=preview_bg,
             bg_opacity=bg_opacity,
             need_overlay=True,
+            tongue_hint=tongue_hint,
+            tongue_opacity=tongue_opacity,
+            tongue_out_curve=tongue_out_curve,
+            tongue_up_curve=tongue_up_curve,
         )
         info = Wg.info_string(
             "draw_sapiens2",
@@ -130,6 +171,7 @@ class SystmsPoseDrawSapiens2(io.ComfyNode):
                 ("region", st["region"]),
                 ("r_px", st["radius_px"]),
                 ("avg_dots", st["avg_dots"]),
+                ("tongue", st.get("tongue")),
                 ("fmt", st["fmt"]),
             ],
         )

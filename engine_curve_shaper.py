@@ -1,6 +1,6 @@
 """SYSTMS-POSE engine_curve_shaper -- Musical & procedural FLOAT curve tweaker.
 Sits between Music Band Drivers (or any FLOAT curve) and any SYSTMS-POSE animatable widget to provide:
-  - Per-feature strength scaling (including raw head-rotation degrees up to +/-60)
+  - Per-feature strength scaling (including head-rotation angles and large custom curves)
   - Unipolar inversion (1 - x) and falling-edge drop pulses (trigger when a feature drops)
   - Beat-alternating bipolar modes (bipolar_alternate, bipolar_swing, bipolar_centered, bipolar_random)
     so pupils, mouth_shift_x, brow_wave, and head yaw/roll move naturally on BOTH sides of 0
@@ -182,8 +182,8 @@ def shape_curve(
     smooth: float = 0.0,
     timing_offset_frames: float = 0.0,
     trigger_threshold: float = 0.35,
-    clamp_min: float = -1000.0,
-    clamp_max: float = 1000.0,
+    clamp_min: float = -10000.0,
+    clamp_max: float = 10000.0,
     seed: int = 0,
 ) -> tuple[list[float], list[float], torch.Tensor, dict[str, Any]]:
     """Shape a SYSTMS FLOAT curve and also return its companion inverted/opposite curve + preview plot."""

@@ -1,0 +1,1619 @@
+{
+  "last_node_id": 26,
+  "last_link_id": 33,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "MarkdownNote",
+      "pos": [
+        40,
+        -290
+      ],
+      "size": [
+        1080,
+        260
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "properties": {
+        "Node name for S&R": "MarkdownNote"
+      },
+      "widgets_values": [
+        "## 12 \u00b7 Ambient Face Life + Camera Motion -> Wan 2.2 Fun VACE (Native ComfyUI)\n\nEnd-to-end single-portrait I2V workflow pairing **`Ambient Face Life`** (subtle living blinks, saccades, breathing, lip/brow micro-motion, 3D head drift) with independent **`Camera Motion`** (organic `handheld`, `cinematic_push_in`, `beat_step_zoom_in`, `vertigo_dolly`, etc.) driving **Wan 2.2 VACE-Fun A14B** (`512x704`, 81f, 4-step LightX2V).\n\n- **Presets to test together:** `natural_calm` + `handheld` (documentary living portrait), `fear` + `handheld_intense` (thriller tension), `twitchy` + `beat_step_zoom_in` (stylized music video), `happy` + `cinematic_push_in` (warm editorial).\n- **Zero Start Pop:** Both nodes keep `envelope_f0_lock = true` so frame 0 matches your input portrait bit-for-bit."
+      ],
+      "title": "Wan 2.2 Fun VACE \u00b7 Ambient Face Life + Camera Motion",
+      "color": "#2b303b",
+      "bgcolor": "#1d2129"
+    },
+    {
+      "id": 2,
+      "type": "Sapiens2Loader",
+      "pos": [
+        40,
+        20
+      ],
+      "size": [
+        300,
+        62
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "sapiens2_model",
+          "type": "SAPIENS2_MODEL",
+          "links": [
+            2
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "Sapiens2Loader"
+      },
+      "widgets_values": [
+        "sapiens2_1b_pose.safetensors"
+      ]
+    },
+    {
+      "id": 3,
+      "type": "LoadImage",
+      "pos": [
+        40,
+        120
+      ],
+      "size": [
+        270,
+        310
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            3,
+            6,
+            7
+          ],
+          "slot_index": 0
+        },
+        {
+          "name": "MASK",
+          "type": "MASK",
+          "links": [],
+          "slot_index": 1
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "LoadImage"
+      },
+      "widgets_values": [
+        "target_portrait.png",
+        "image"
+      ],
+      "title": "Target Portrait"
+    },
+    {
+      "id": 4,
+      "type": "SystmsPoseFaceBank",
+      "pos": [
+        380,
+        60
+      ],
+      "size": [
+        340,
+        220
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "sapiens2_model",
+          "type": "SAPIENS2_MODEL",
+          "link": 2
+        },
+        {
+          "name": "target_image",
+          "type": "IMAGE",
+          "link": 3
+        }
+      ],
+      "outputs": [
+        {
+          "name": "pose_bank",
+          "type": "SYSTMS_POSE_BANK",
+          "links": [],
+          "slot_index": 0
+        },
+        {
+          "name": "target_pose",
+          "type": "POSE_KEYPOINT",
+          "links": [
+            4
+          ],
+          "slot_index": 1
+        },
+        {
+          "name": "info",
+          "type": "STRING",
+          "links": [],
+          "slot_index": 2
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "SystmsPoseFaceBank"
+      },
+      "widgets_values": [
+        "auto_pad_tight",
+        "derive_from_iris",
+        0.3
+      ]
+    },
+    {
+      "id": 5,
+      "type": "SystmsPoseAmbientFace",
+      "pos": [
+        770,
+        20
+      ],
+      "size": [
+        360,
+        520
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "face_pose",
+          "type": "POSE_KEYPOINT",
+          "link": 4
+        },
+        {
+          "name": "depth_map",
+          "type": "IMAGE",
+          "link": null
+        },
+        {
+          "name": "activity_driver",
+          "type": "FLOAT",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "keypoints",
+          "type": "POSE_KEYPOINT",
+          "links": [
+            33
+          ],
+          "slot_index": 0
+        },
+        {
+          "name": "blink_curve",
+          "type": "FLOAT",
+          "links": [],
+          "slot_index": 1
+        },
+        {
+          "name": "gaze_x_out",
+          "type": "FLOAT",
+          "links": [],
+          "slot_index": 2
+        },
+        {
+          "name": "yaw_out",
+          "type": "FLOAT",
+          "links": [],
+          "slot_index": 3
+        },
+        {
+          "name": "pitch_out",
+          "type": "FLOAT",
+          "links": [],
+          "slot_index": 4
+        },
+        {
+          "name": "roll_out",
+          "type": "FLOAT",
+          "links": [],
+          "slot_index": 5
+        },
+        {
+          "name": "prompt_hint",
+          "type": "STRING",
+          "links": [],
+          "slot_index": 6
+        },
+        {
+          "name": "info",
+          "type": "STRING",
+          "links": [],
+          "slot_index": 7
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "SystmsPoseAmbientFace"
+      },
+      "widgets_values": [
+        "natural_calm",
+        81,
+        16.0,
+        42,
+        "fixed",
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        1.0,
+        1.0,
+        0.35,
+        8.0,
+        0.45,
+        0.3,
+        true,
+        1.0,
+        false,
+        true,
+        true,
+        true,
+        1.0,
+        0
+      ],
+      "title": "Ambient Face Life"
+    },
+    {
+      "id": 6,
+      "type": "SystmsPoseDrawSapiens2",
+      "pos": [
+        1580,
+        60
+      ],
+      "size": [
+        310,
+        230
+      ],
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "keypoints",
+          "type": "POSE_KEYPOINT",
+          "link": 5
+        },
+        {
+          "name": "preview_bg",
+          "type": "IMAGE",
+          "link": 6
+        },
+        {
+          "name": "tongue_out_curve",
+          "type": "FLOAT",
+          "link": null
+        },
+        {
+          "name": "tongue_up_curve",
+          "type": "FLOAT",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "pose_image",
+          "type": "IMAGE",
+          "links": [
+            8
+          ],
+          "slot_index": 0
+        },
+        {
+          "name": "preview_overlay",
+          "type": "IMAGE",
+          "links": [],
+          "slot_index": 1
+        },
+        {
+          "name": "info",
+          "type": "STRING",
+          "links": [],
+          "slot_index": 2
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "SystmsPoseDrawSapiens2"
+      },
+      "widgets_values": [
+        "face_only",
+        2.5,
+        true,
+        0.25,
+        "derive_from_iris",
+        0.45,
+        "off",
+        0.9
+      ]
+    },
+    {
+      "id": 7,
+      "type": "ImageScale",
+      "pos": [
+        1940,
+        40
+      ],
+      "size": [
+        260,
+        130
+      ],
+      "flags": {},
+      "order": 7,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "link": 7
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            19
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "ImageScale"
+      },
+      "widgets_values": [
+        "lanczos",
+        512,
+        704,
+        "center"
+      ],
+      "title": "Resize Portrait (512x704)"
+    },
+    {
+      "id": 8,
+      "type": "ImageScale",
+      "pos": [
+        1940,
+        210
+      ],
+      "size": [
+        260,
+        130
+      ],
+      "flags": {},
+      "order": 8,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "link": 8
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            18
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "ImageScale"
+      },
+      "widgets_values": [
+        "lanczos",
+        512,
+        704,
+        "center"
+      ],
+      "title": "Resize Pose Dots (512x704)"
+    },
+    {
+      "id": 9,
+      "type": "UNETLoader",
+      "pos": [
+        1940,
+        400
+      ],
+      "size": [
+        360,
+        82
+      ],
+      "flags": {},
+      "order": 9,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            9
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "UNETLoader"
+      },
+      "widgets_values": [
+        "Wan2.2-VACE-Fun-A14B-high-noise-fp8_scaled.safetensors",
+        "default"
+      ],
+      "title": "Wan 2.2 VACE-Fun High Noise (FP8)"
+    },
+    {
+      "id": 10,
+      "type": "UNETLoader",
+      "pos": [
+        1940,
+        520
+      ],
+      "size": [
+        360,
+        82
+      ],
+      "flags": {},
+      "order": 10,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            11
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "UNETLoader"
+      },
+      "widgets_values": [
+        "Wan2.2-VACE-Fun-A14B-low-noise-fp8_scaled.safetensors",
+        "default"
+      ],
+      "title": "Wan 2.2 VACE-Fun Low Noise (FP8)"
+    },
+    {
+      "id": 11,
+      "type": "LoraLoaderModelOnly",
+      "pos": [
+        2350,
+        400
+      ],
+      "size": [
+        340,
+        82
+      ],
+      "flags": {},
+      "order": 11,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 9
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            10
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "LoraLoaderModelOnly"
+      },
+      "widgets_values": [
+        "wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors",
+        1.0
+      ],
+      "title": "LightX2V 4-Step High LoRA"
+    },
+    {
+      "id": 12,
+      "type": "LoraLoaderModelOnly",
+      "pos": [
+        2350,
+        520
+      ],
+      "size": [
+        340,
+        82
+      ],
+      "flags": {},
+      "order": 12,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 11
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            12
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "LoraLoaderModelOnly"
+      },
+      "widgets_values": [
+        "wan2.2_t2v_lightx2v_4steps_lora_v1.1_low_noise.safetensors",
+        1.0
+      ],
+      "title": "LightX2V 4-Step Low LoRA"
+    },
+    {
+      "id": 13,
+      "type": "ModelSamplingSD3",
+      "pos": [
+        2730,
+        400
+      ],
+      "size": [
+        220,
+        58
+      ],
+      "flags": {},
+      "order": 13,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 10
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            20
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "ModelSamplingSD3"
+      },
+      "widgets_values": [
+        8.0
+      ]
+    },
+    {
+      "id": 14,
+      "type": "ModelSamplingSD3",
+      "pos": [
+        2730,
+        520
+      ],
+      "size": [
+        220,
+        58
+      ],
+      "flags": {},
+      "order": 14,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 12
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            24
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "ModelSamplingSD3"
+      },
+      "widgets_values": [
+        8.0
+      ]
+    },
+    {
+      "id": 15,
+      "type": "CLIPLoader",
+      "pos": [
+        1940,
+        650
+      ],
+      "size": [
+        360,
+        106
+      ],
+      "flags": {},
+      "order": 15,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "CLIP",
+          "type": "CLIP",
+          "links": [
+            13,
+            14
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "CLIPLoader"
+      },
+      "widgets_values": [
+        "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+        "wan",
+        "default"
+      ]
+    },
+    {
+      "id": 16,
+      "type": "VAELoader",
+      "pos": [
+        1940,
+        790
+      ],
+      "size": [
+        360,
+        58
+      ],
+      "flags": {},
+      "order": 16,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "VAE",
+          "type": "VAE",
+          "links": [
+            17,
+            31
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "VAELoader"
+      },
+      "widgets_values": [
+        "wan_2.1_vae.safetensors"
+      ]
+    },
+    {
+      "id": 17,
+      "type": "CLIPTextEncode",
+      "pos": [
+        2350,
+        650
+      ],
+      "size": [
+        360,
+        120
+      ],
+      "flags": {},
+      "order": 17,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 13
+        }
+      ],
+      "outputs": [
+        {
+          "name": "CONDITIONING",
+          "type": "CONDITIONING",
+          "links": [
+            15
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "CLIPTextEncode"
+      },
+      "widgets_values": [
+        "Close-up cinematic portrait, subtle natural living presence, occasional relaxed blinks, gentle breathing, micro-glances, organic handheld camera feel with soft lens sway, crisp skin texture, soft studio lighting."
+      ],
+      "title": "Positive Prompt"
+    },
+    {
+      "id": 18,
+      "type": "CLIPTextEncode",
+      "pos": [
+        2350,
+        800
+      ],
+      "size": [
+        360,
+        100
+      ],
+      "flags": {},
+      "order": 18,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 14
+        }
+      ],
+      "outputs": [
+        {
+          "name": "CONDITIONING",
+          "type": "CONDITIONING",
+          "links": [
+            16
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "CLIPTextEncode"
+      },
+      "widgets_values": [
+        "blurry, distorted face, extra eyes, static frame, flickering, low quality, artifacts, watermark"
+      ],
+      "title": "Negative Prompt"
+    },
+    {
+      "id": 19,
+      "type": "WanVaceToVideo",
+      "pos": [
+        2730,
+        40
+      ],
+      "size": [
+        300,
+        270
+      ],
+      "flags": {},
+      "order": 19,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "link": 15
+        },
+        {
+          "name": "negative",
+          "type": "CONDITIONING",
+          "link": 16
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 17
+        },
+        {
+          "name": "control_video",
+          "type": "IMAGE",
+          "link": 18
+        },
+        {
+          "name": "control_masks",
+          "type": "MASK",
+          "link": null
+        },
+        {
+          "name": "reference_image",
+          "type": "IMAGE",
+          "link": 19
+        }
+      ],
+      "outputs": [
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "links": [
+            21,
+            25
+          ],
+          "slot_index": 0
+        },
+        {
+          "name": "negative",
+          "type": "CONDITIONING",
+          "links": [
+            22,
+            26
+          ],
+          "slot_index": 1
+        },
+        {
+          "name": "latent",
+          "type": "LATENT",
+          "links": [
+            23
+          ],
+          "slot_index": 2
+        },
+        {
+          "name": "trim_latent",
+          "type": "INT",
+          "links": [
+            29
+          ],
+          "slot_index": 3
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "WanVaceToVideo"
+      },
+      "widgets_values": [
+        512,
+        704,
+        81,
+        1,
+        1.0
+      ]
+    },
+    {
+      "id": 20,
+      "type": "KSamplerAdvanced",
+      "pos": [
+        3090,
+        40
+      ],
+      "size": [
+        300,
+        320
+      ],
+      "flags": {},
+      "order": 20,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 20
+        },
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "link": 21
+        },
+        {
+          "name": "negative",
+          "type": "CONDITIONING",
+          "link": 22
+        },
+        {
+          "name": "latent_image",
+          "type": "LATENT",
+          "link": 23
+        }
+      ],
+      "outputs": [
+        {
+          "name": "LATENT",
+          "type": "LATENT",
+          "links": [
+            27
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "KSamplerAdvanced"
+      },
+      "widgets_values": [
+        "enable",
+        42,
+        "fixed",
+        4,
+        1.0,
+        "euler",
+        "simple",
+        0,
+        2,
+        "enable"
+      ],
+      "title": "KSampler High Noise (0 -> 2)"
+    },
+    {
+      "id": 21,
+      "type": "KSamplerAdvanced",
+      "pos": [
+        3440,
+        40
+      ],
+      "size": [
+        300,
+        320
+      ],
+      "flags": {},
+      "order": 21,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 24
+        },
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "link": 25
+        },
+        {
+          "name": "negative",
+          "type": "CONDITIONING",
+          "link": 26
+        },
+        {
+          "name": "latent_image",
+          "type": "LATENT",
+          "link": 27
+        }
+      ],
+      "outputs": [
+        {
+          "name": "LATENT",
+          "type": "LATENT",
+          "links": [
+            28
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "KSamplerAdvanced"
+      },
+      "widgets_values": [
+        "disable",
+        0,
+        "fixed",
+        4,
+        1.0,
+        "euler",
+        "simple",
+        2,
+        4,
+        "disable"
+      ],
+      "title": "KSampler Low Noise (2 -> 4)"
+    },
+    {
+      "id": 22,
+      "type": "TrimVideoLatent",
+      "pos": [
+        3790,
+        40
+      ],
+      "size": [
+        240,
+        82
+      ],
+      "flags": {},
+      "order": 22,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "samples",
+          "type": "LATENT",
+          "link": 28
+        },
+        {
+          "name": "trim_amount",
+          "type": "INT",
+          "link": 29,
+          "widget": {
+            "name": "trim_amount"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "LATENT",
+          "type": "LATENT",
+          "links": [
+            30
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "TrimVideoLatent"
+      },
+      "widgets_values": [
+        0
+      ]
+    },
+    {
+      "id": 23,
+      "type": "VAEDecodeTiled",
+      "pos": [
+        3790,
+        170
+      ],
+      "size": [
+        260,
+        150
+      ],
+      "flags": {},
+      "order": 23,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "samples",
+          "type": "LATENT",
+          "link": 30
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 31
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            32
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "VAEDecodeTiled"
+      },
+      "widgets_values": [
+        512,
+        64,
+        64,
+        16
+      ]
+    },
+    {
+      "id": 24,
+      "type": "CreateVideo",
+      "pos": [
+        4100,
+        120
+      ],
+      "size": [
+        260,
+        100
+      ],
+      "flags": {},
+      "order": 24,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 32
+        }
+      ],
+      "outputs": [
+        {
+          "name": "VIDEO",
+          "type": "VIDEO",
+          "links": [
+            1
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "CreateVideo"
+      },
+      "widgets_values": [
+        16.0
+      ]
+    },
+    {
+      "id": 25,
+      "type": "SaveVideo",
+      "pos": [
+        4410,
+        120
+      ],
+      "size": [
+        280,
+        140
+      ],
+      "flags": {},
+      "order": 25,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "link": 1
+        }
+      ],
+      "outputs": [],
+      "properties": {
+        "Node name for S&R": "SaveVideo"
+      },
+      "widgets_values": [
+        "SYSTMS_POSE/wan22_ambient_camera",
+        "auto",
+        "auto"
+      ]
+    },
+    {
+      "id": 26,
+      "type": "SystmsPoseCameraMotion",
+      "pos": [
+        1180,
+        20
+      ],
+      "size": [
+        360,
+        520
+      ],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "pose",
+          "type": "POSE_KEYPOINT",
+          "link": 33
+        },
+        {
+          "name": "driver",
+          "type": "FLOAT",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "keypoints",
+          "type": "POSE_KEYPOINT",
+          "links": [
+            5
+          ],
+          "slot_index": 0
+        },
+        {
+          "name": "zoom_out",
+          "type": "FLOAT",
+          "links": [],
+          "slot_index": 1
+        },
+        {
+          "name": "pan_x_out",
+          "type": "FLOAT",
+          "links": [],
+          "slot_index": 2
+        },
+        {
+          "name": "pan_y_out",
+          "type": "FLOAT",
+          "links": [],
+          "slot_index": 3
+        },
+        {
+          "name": "roll_out",
+          "type": "FLOAT",
+          "links": [],
+          "slot_index": 4
+        },
+        {
+          "name": "prompt_hint",
+          "type": "STRING",
+          "links": [],
+          "slot_index": 5
+        },
+        {
+          "name": "info",
+          "type": "STRING",
+          "links": [],
+          "slot_index": 6
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "SystmsPoseCameraMotion"
+      },
+      "widgets_values": [
+        "handheld",
+        "bounce",
+        0,
+        48.0,
+        0,
+        1.0,
+        1.35,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        16.0,
+        0.0,
+        4.0,
+        "ease_in_out_cubic",
+        2.0,
+        0.08,
+        0.0,
+        0.0,
+        "face_center",
+        0.5,
+        0.42,
+        1.0,
+        0.35,
+        0.0,
+        false,
+        42,
+        "fixed",
+        true,
+        1.0,
+        0
+      ],
+      "title": "Camera Motion"
+    }
+  ],
+  "links": [
+    [
+      1,
+      24,
+      0,
+      25,
+      0,
+      "VIDEO"
+    ],
+    [
+      2,
+      2,
+      0,
+      4,
+      0,
+      "SAPIENS2_MODEL"
+    ],
+    [
+      3,
+      3,
+      0,
+      4,
+      1,
+      "IMAGE"
+    ],
+    [
+      4,
+      4,
+      1,
+      5,
+      0,
+      "POSE_KEYPOINT"
+    ],
+    [
+      5,
+      26,
+      0,
+      6,
+      0,
+      "POSE_KEYPOINT"
+    ],
+    [
+      6,
+      3,
+      0,
+      6,
+      1,
+      "IMAGE"
+    ],
+    [
+      7,
+      3,
+      0,
+      7,
+      0,
+      "IMAGE"
+    ],
+    [
+      8,
+      6,
+      0,
+      8,
+      0,
+      "IMAGE"
+    ],
+    [
+      9,
+      9,
+      0,
+      11,
+      0,
+      "MODEL"
+    ],
+    [
+      10,
+      11,
+      0,
+      13,
+      0,
+      "MODEL"
+    ],
+    [
+      11,
+      10,
+      0,
+      12,
+      0,
+      "MODEL"
+    ],
+    [
+      12,
+      12,
+      0,
+      14,
+      0,
+      "MODEL"
+    ],
+    [
+      13,
+      15,
+      0,
+      17,
+      0,
+      "CLIP"
+    ],
+    [
+      14,
+      15,
+      0,
+      18,
+      0,
+      "CLIP"
+    ],
+    [
+      15,
+      17,
+      0,
+      19,
+      0,
+      "CONDITIONING"
+    ],
+    [
+      16,
+      18,
+      0,
+      19,
+      1,
+      "CONDITIONING"
+    ],
+    [
+      17,
+      16,
+      0,
+      19,
+      2,
+      "VAE"
+    ],
+    [
+      18,
+      8,
+      0,
+      19,
+      3,
+      "IMAGE"
+    ],
+    [
+      19,
+      7,
+      0,
+      19,
+      5,
+      "IMAGE"
+    ],
+    [
+      20,
+      13,
+      0,
+      20,
+      0,
+      "MODEL"
+    ],
+    [
+      21,
+      19,
+      0,
+      20,
+      1,
+      "CONDITIONING"
+    ],
+    [
+      22,
+      19,
+      1,
+      20,
+      2,
+      "CONDITIONING"
+    ],
+    [
+      23,
+      19,
+      2,
+      20,
+      3,
+      "LATENT"
+    ],
+    [
+      24,
+      14,
+      0,
+      21,
+      0,
+      "MODEL"
+    ],
+    [
+      25,
+      19,
+      0,
+      21,
+      1,
+      "CONDITIONING"
+    ],
+    [
+      26,
+      19,
+      1,
+      21,
+      2,
+      "CONDITIONING"
+    ],
+    [
+      27,
+      20,
+      0,
+      21,
+      3,
+      "LATENT"
+    ],
+    [
+      28,
+      21,
+      0,
+      22,
+      0,
+      "LATENT"
+    ],
+    [
+      29,
+      19,
+      3,
+      22,
+      1,
+      "INT"
+    ],
+    [
+      30,
+      22,
+      0,
+      23,
+      0,
+      "LATENT"
+    ],
+    [
+      31,
+      16,
+      0,
+      23,
+      1,
+      "VAE"
+    ],
+    [
+      32,
+      23,
+      0,
+      24,
+      0,
+      "IMAGE"
+    ],
+    [
+      33,
+      5,
+      0,
+      26,
+      0,
+      "POSE_KEYPOINT"
+    ]
+  ],
+  "groups": [
+    {
+      "id": 1,
+      "title": "1. SYSTMS-POSE Face Control",
+      "bounding": [
+        20,
+        -20,
+        1890,
+        580
+      ],
+      "color": "#4a6b53",
+      "font_size": 24,
+      "flags": {}
+    },
+    {
+      "id": 2,
+      "title": "2. Wan 2.2 Fun VACE Models (FP8 + 4-Step)",
+      "bounding": [
+        1920,
+        -10,
+        1050,
+        940
+      ],
+      "color": "#3f789e",
+      "font_size": 24,
+      "flags": {}
+    },
+    {
+      "id": 3,
+      "title": "3. Sample, Decode & Save",
+      "bounding": [
+        3070,
+        -10,
+        1650,
+        420
+      ],
+      "color": "#6b534a",
+      "font_size": 24,
+      "flags": {}
+    }
+  ],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 0.75,
+      "offset": [
+        80,
+        60
+      ]
+    }
+  },
+  "version": 0.4
+}

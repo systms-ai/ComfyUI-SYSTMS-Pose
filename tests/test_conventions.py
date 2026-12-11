@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import inspect
 import sys
 import unittest
 from pathlib import Path
@@ -37,9 +38,85 @@ class TestComfyV3Conventions(unittest.TestCase):
         ext = asyncio.run(cls.mod.comfy_entrypoint())
         cls.nodes = asyncio.run(ext.get_node_list())
 
-    def test_no_load_errors_and_all_9_nodes_registered(self):
+    def test_no_load_errors_and_all_13_nodes_registered(self):
         self.assertEqual(self.mod.LOAD_ERRORS, {})
-        self.assertEqual(len(self.nodes), 9)
+        self.assertEqual(len(self.nodes), 13)
+
+    def test_v010_published_backward_compatibility(self):
+        """Ensure all 9 published v0.1.0 nodes keep exact node IDs, output order,
+        and leading widget positional order so saved v0.1.0 workflows load without shift."""
+        by_id = {n.GET_SCHEMA().node_id: n for n in self.nodes}
+        expected_v010_widgets = {
+            "SystmsPoseFaceBank": ["crop_mode", "pupil_mode", "score_floor"],
+            "SystmsPoseFaceMorph": [
+                "total_frames", "include_target_as_first", "loop_mode", "ease", "hold_ratio",
+                "speed", "adapt_mode", "expression_strength", "size_mode", "overshoot",
+                "feature_lag_frames", "keep_ref_roll", "width", "height", "face_scale",
+                "offset_x", "offset_y", "key_timing", "phase_mode", "start_frame", "custom_ease_curve",
+            ],
+            "SystmsPoseFaceMixer": [
+                "total_frames", "blend_mode", "region_routes", "adapt_mode", "size_mode",
+                "width", "height", "response_smooth", "start_frame",
+            ],
+            "SystmsPoseFaceRig": [
+                "total_frames", "brow_l_lift", "brow_r_lift", "brow_furrow", "brow_wave",
+                "eye_l_open", "eye_r_open", "eye_squint", "gaze_x", "gaze_y",
+                "mouth_open", "mouth_smile", "mouth_pucker", "mouth_shift_x", "lip_sneer",
+                "nose_scrunch", "ear_wiggle", "symmetry_lock", "intensity",
+                "response_smooth", "timing_offset_frames", "mix", "start_frame",
+            ],
+            "SystmsPoseFaceFX": [
+                "motion", "total_frames", "direction", "playback", "cycle_frames", "bpm",
+                "beats_per_cycle", "fps", "amplitude", "secondary", "phase_offset",
+                "wave_cycles", "envelope_f0_lock", "mix", "start_frame",
+            ],
+            "SystmsPoseAttachHead": [
+                "mode", "groove_style", "groove_yaw_deg", "groove_pitch_deg", "groove_roll_deg",
+                "yaw_deg", "pitch_deg", "roll_deg", "bob_x", "bob_y",
+                "roll_strength", "yaw_pitch_strength", "translation_strength", "scale_strength",
+                "length_match", "smoothing", "depth_strength", "invert_depth",
+                "reconstruct_hidden_ear", "hide_occluded_ear", "mix", "start_frame",
+            ],
+            "SystmsPoseMusicBands": [
+                "fps", "frames", "envelope_mode", "lead_frames", "punch", "threshold",
+                "audio_offset_sec", "attack_frames", "release_frames", "start_frame",
+            ],
+            "SystmsPoseCurveShaper": [
+                "mode", "strength", "bias", "smooth", "gamma",
+                "timing_offset_frames", "trigger_threshold", "seed",
+            ],
+            "SystmsPoseDrawSapiens2": [
+                "draw_region", "point_radius", "scale_radius_to_res",
+                "score_threshold", "pupil_mode", "bg_opacity",
+            ],
+        }
+        widget_types = {"INT", "FLOAT", "STRING", "BOOLEAN", "COMBO", "CURVE"}
+        for nid, prefix_widgets in expected_v010_widgets.items():
+            self.assertIn(nid, by_id, f"Missing published node {nid}")
+            v1 = by_id[nid].GET_NODE_INFO_V1()
+            actual_widgets = []
+            for bucket in ("required", "optional"):
+                for k, spec in v1["input"].get(bucket, {}).items():
+                    typ = spec[0]
+                    opts = spec[1] if len(spec) > 1 and isinstance(spec[1], dict) else {}
+                    if (isinstance(typ, list) or typ in widget_types) and not opts.get("forceInput", False):
+                        actual_widgets.append(k)
+            self.assertEqual(
+                actual_widgets[:len(prefix_widgets)],
+                prefix_widgets,
+                f"{nid} shifted v0.1.0 widgets: got {actual_widgets}",
+            )
+
+    def test_schema_inputs_match_execute_signature(self):
+        for node_cls in self.nodes:
+            schema = node_cls.GET_SCHEMA()
+            schema_ids = {inp.id for inp in schema.inputs}
+            exec_params = set(inspect.signature(node_cls.execute).parameters)
+            self.assertEqual(
+                schema_ids,
+                exec_params,
+                f"{schema.node_id} schema/execute mismatch: diff={schema_ids ^ exec_params}",
+            )
 
     def test_systms_schema_conventions(self):
         for node_cls in self.nodes:

@@ -25,6 +25,8 @@ if PKG_NAME not in sys.modules:
 from systms_pose_pkg.core import curves as C  # noqa: E402
 from systms_pose_pkg.core import goliath308 as G  # noqa: E402
 from systms_pose_pkg.core import widgets as Wg  # noqa: E402
+from systms_pose_pkg import engine_ambient_face as EAmb  # noqa: E402
+from systms_pose_pkg import engine_camera_motion as ECam  # noqa: E402
 from systms_pose_pkg import engine_extract as EEx  # noqa: E402
 from systms_pose_pkg import engine_face_morph as EMorph  # noqa: E402
 from systms_pose_pkg import engine_face_mixer as EMix  # noqa: E402
@@ -33,6 +35,7 @@ from systms_pose_pkg import engine_face_fx as EFX  # noqa: E402
 from systms_pose_pkg import engine_head_motion as EHead  # noqa: E402
 from systms_pose_pkg import engine_curve_shaper as EShape  # noqa: E402
 from systms_pose_pkg import engine_music as EMus  # noqa: E402
+from systms_pose_pkg import engine_lipsync as ELip  # noqa: E402
 from systms_pose_pkg import engine_draw as EDraw  # noqa: E402
 
 
@@ -189,6 +192,23 @@ class TestGoliath308(unittest.TestCase):
         kp_p, sc_p, cw, ch, fmt = G.parse_pose_keypoints([op_frame])
         self.assertEqual((cw, ch, fmt), (640, 480, "openpose"))
         self.assertAlmostEqual(float(kp_p[0, 1, 0]), 360.0)
+
+    def test_openpose_body25_head_landmarks(self):
+        body = np.zeros((25, 3), dtype=np.float32)
+        body[14] = [340, 460, 0.95]  # left ankle (BODY_25 index 14 -> Goliath 13, NOT right eye 2)
+        body[15:19] = [
+            [280, 200, 0.9], [360, 200, 0.8],  # right and left eyes
+            [240, 210, 0.7], [400, 210, 0.6],  # right and left ears
+        ]
+        frame = {
+            "canvas_width": 640, "canvas_height": 480,
+            "people": [{"pose_keypoints_2d": body.flatten().tolist()}],
+        }
+        kps, scores, _, _, _ = G.parse_pose_keypoints(frame)
+        head = [2, 1, 4, 3]
+        np.testing.assert_array_equal(kps[0, head], body[15:19, :2])
+        np.testing.assert_array_equal(scores[0, head], body[15:19, 2])
+        np.testing.assert_array_equal(kps[0, 13], body[14, :2])
 
 
 class TestFaceMorph(unittest.TestCase):
@@ -535,6 +555,16 @@ class TestCurveShaper(unittest.TestCase):
         self.assertAlmostEqual(out_drop[6], 0.0, places=4)
         self.assertGreater(max(out_drop[7:12]), 0.4)
 
+        # Large-angle curves (e.g. 190..1080) must pass unclipped
+        out_tw, inv_tw, prev_tw, _ = EShape.shape_curve(x, mode="bipolar_swing", strength=190.0)
+        self.assertGreater(max(out_tw), 185.0)
+        self.assertLess(min(out_tw), -185.0)
+        self.assertAlmostEqual(inv_tw[6], -out_tw[6], places=4)
+        self.assertEqual(prev_tw.ndim, 4)
+
+        out_full, _, _, _ = EShape.shape_curve([0.0, 1.0], mode="scale", strength=1080.0)
+        self.assertAlmostEqual(out_full[1], 1080.0, places=4)
+
 
 class TestMusicBandsAndDraw(unittest.TestCase):
     def test_music_band_frequency_isolation(self):
@@ -629,6 +659,635 @@ class TestMusicBandsAndDraw(unittest.TestCase):
         )
         self.assertIs(ov_nobg, pose_nobg)
         self.assertEqual(tuple(ov_nobg.shape), (1, 512, 512, 3))
+
+    def test_voice_lipsync_ipa_mapping_visemes_and_tongue_silhouette(self):
+        # 1. IPA phoneme-to-viseme mapping accuracy (including diphthongs & multilingual tones)
+        self.assertEqual(ELip.ipa_to_viseme("θ"), ("TH", None))
+        self.assertEqual(ELip.ipa_to_viseme("ð"), ("TH", None))
+        self.assertEqual(ELip.ipa_to_viseme("l"), ("L", None))
+        self.assertEqual(ELip.ipa_to_viseme("r"), ("OH", None))  # R must never trigger L tongue!
+        self.assertEqual(ELip.ipa_to_viseme("f"), ("FV", None))
+        self.assertEqual(ELip.ipa_to_viseme("p"), ("MBP", None))
+        self.assertEqual(ELip.ipa_to_viseme("uː"), ("OO", None))
+        self.assertEqual(ELip.ipa_to_viseme("aɪ"), ("AA", "EE"))
+        self.assertEqual(ELip.ipa_to_viseme("ɑ5"), ("AA", None))
+        self.assertEqual(ELip.ipa_to_viseme("<pad>"), ("REST", None))
+
+        # 2. Biomechanical viseme differentiation on Goliath-308
+        tk, ts = _make_synthetic_face(w=640, h=640, cx=320, cy=300, iod=140)
+        k_aa, _ = ELip.deform_mouth_viseme(tk, ts, ELip.VISEME_PARAMS[ELip.VISEME_TO_IDX["AA"]], exaggeration=1.2)
+        k_oo, _ = ELip.deform_mouth_viseme(tk, ts, ELip.VISEME_PARAMS[ELip.VISEME_TO_IDX["OO"]], exaggeration=1.2)
+        k_ee, _ = ELip.deform_mouth_viseme(tk, ts, ELip.VISEME_PARAMS[ELip.VISEME_TO_IDX["EE"]], exaggeration=1.2)
+        k_mbp, _ = ELip.deform_mouth_viseme(tk, ts, ELip.VISEME_PARAMS[ELip.VISEME_TO_IDX["MBP"]], exaggeration=1.2)
+        k_th, _ = ELip.deform_mouth_viseme(tk, ts, ELip.VISEME_PARAMS[ELip.VISEME_TO_IDX["TH"]], exaggeration=1.2)
+
+        # AA opens jaw widest; MBP stays sealed; OO is narrower than EE
+        self.assertGreater(float(k_aa[207, 1] - k_aa[206, 1]), float(k_mbp[207, 1] - k_mbp[206, 1]) + 20.0)
+        self.assertLess(abs(float(k_oo[189, 0] - k_oo[188, 0])), abs(float(k_ee[189, 0] - k_ee[188, 0])) - 20.0)
+
+        # 3. End-to-end DSP fallback + exact mix=0 bypass + animate-on-2s stepping
+        sr = 16000
+        t = np.linspace(0.0, 2.0, sr * 2, endpoint=False, dtype=np.float32)
+        wf = np.zeros_like(t)
+        m = (t >= 0.5) & (t <= 1.2)
+        wf[m] = 0.6 * np.sin(2.0 * np.pi * 850.0 * t[m]) + 0.3 * np.sin(2.0 * np.pi * 1600.0 * t[m])
+        audio = {"waveform": torch.from_numpy(wf)[None, None, :], "sample_rate": sr}
+        base = [G.build_raw308_frame(tk, ts, 640, 640)]
+
+        seq_byp, _, _, _, _, _, _, _ = ELip.run_voice_lipsync(base, audio, fps=16.0, total_frames=1, engine="acoustic_formant", mix=0.0)
+        self.assertIs(seq_byp, base)
+
+        seq2, eng, jaw, t_out, t_up, script, prev, st = ELip.run_voice_lipsync(
+            base, audio, fps=16.0, total_frames=32, engine="acoustic_formant", step_frames=2,
+        )
+        self.assertEqual(len(seq2), 32)
+        self.assertEqual(len(eng), 32)
+        self.assertEqual(tuple(prev.shape[:1]), (1,))
+        self.assertGreater(max(jaw), 0.1)
+        k2, _, _, _, _ = G.parse_pose_keypoints(seq2)
+        np.testing.assert_allclose(k2[10], k2[11], atol=1e-4)
+
+        # 4. Tongue silhouette rendering paints extra non-dot pixels behind open TH mouth, zero on closed MBP or off
+        fr_th = G.build_raw308_frame(k_th, ts, 640, 640)
+        fr_th["systms_tongue"] = {"out": 1.0, "up": 0.0, "viseme": "TH"}
+        p_off, _, _ = EDraw.render_sapiens2_pose([fr_th], tongue_hint="off")
+        p_crisp, _, st_c = EDraw.render_sapiens2_pose([fr_th], tongue_hint="crisp_pink", tongue_opacity=0.9)
+        p_pink, _, _ = EDraw.render_sapiens2_pose([fr_th], tongue_hint="subtle_pink", tongue_opacity=0.6)
+        p_gray, _, _ = EDraw.render_sapiens2_pose([fr_th], tongue_hint="gray_silhouette", tongue_opacity=0.6)
+        self.assertEqual(st_c["tongue"], "crisp_pink")
+        self.assertEqual(p_crisp.device.type, "cpu")
+        self.assertGreater((p_crisp - p_off).abs().sum().item(), 100.0)
+        self.assertGreater((p_pink - p_off).abs().sum().item(), 50.0)
+        self.assertGreater((p_gray - p_off).abs().sum().item(), 50.0)
+        delta_rgb = (p_crisp - p_off).clamp(min=0.0).sum(dim=(0, 1, 2))
+        self.assertGreater(float(delta_rgb[0]), float(delta_rgb[1]) * 1.4)
+
+        # Closed MBP mouth never paints a tongue even if tongue_out=1.0 is forced
+        fr_mbp = G.build_raw308_frame(k_mbp, ts, 640, 640)
+        fr_mbp["systms_tongue"] = {"out": 1.0, "up": 1.0, "viseme": "MBP"}
+        p_mbp_off, _, _ = EDraw.render_sapiens2_pose([fr_mbp], tongue_hint="off")
+        p_mbp_crisp, _, _ = EDraw.render_sapiens2_pose([fr_mbp], tongue_hint="crisp_pink", tongue_opacity=0.9)
+        self.assertEqual(float((p_mbp_crisp - p_mbp_off).abs().sum().item()), 0.0)
+
+
+def _make_synthetic_body(
+    w: int = 512,
+    h: int = 704,
+    cx: float = 256.0,
+    feet_y: float = 640.0,
+    arm_raise_deg: float = 0.0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Build a realistic full-body synthetic Goliath-308 standing pose (head + torso + arms + hands + legs + feet)."""
+    k, s = _make_synthetic_face(w=w, h=h, cx=cx, cy=feet_y - 490.0, iod=32.0)
+    s[:70] = 0.95
+    # Neck, shoulders, hips
+    k[69] = [cx, feet_y - 430.0]
+    k[5] = [cx + 58.0, feet_y - 418.0]   # L shoulder (image-right)
+    k[6] = [cx - 58.0, feet_y - 418.0]   # R shoulder (image-left)
+    k[67], k[68] = k[5].copy(), k[6].copy()
+    k[9] = [cx + 38.0, feet_y - 255.0]   # L hip
+    k[10] = [cx - 38.0, feet_y - 255.0]  # R hip
+    # Legs & feet
+    k[11] = [cx + 40.0, feet_y - 130.0]  # L knee
+    k[12] = [cx - 40.0, feet_y - 130.0]  # R knee
+    k[13] = [cx + 42.0, feet_y - 18.0]   # L ankle
+    k[14] = [cx - 42.0, feet_y - 18.0]   # R ankle
+    k[15], k[16], k[17] = [cx + 50.0, feet_y], [cx + 60.0, feet_y - 4.0], [cx + 34.0, feet_y - 6.0]
+    k[18], k[19], k[20] = [cx - 50.0, feet_y], [cx - 60.0, feet_y - 4.0], [cx - 34.0, feet_y - 6.0]
+    # Arms (optionally raised by arm_raise_deg around shoulders)
+    for sh_i, el_i, wr_i, h_start, sgn in ((5, 7, 62, 42, +1.0), (6, 8, 41, 21, -1.0)):
+        ang = math.radians(90.0 - sgn * (10.0 + arm_raise_deg))
+        d = np.array([math.cos(ang), math.sin(ang)], dtype=np.float32)
+        k[el_i] = k[sh_i] + d * 95.0
+        k[wr_i] = k[el_i] + d * 88.0
+        # 5 simple fingers radiating slightly from wrist
+        for f in range(5):
+            base = h_start + f * 4
+            fa = ang + (f - 2) * 0.14
+            fd = np.array([math.cos(fa), math.sin(fa)], dtype=np.float32)
+            for j, g_off in enumerate((3, 2, 1, 0)):
+                k[base + g_off] = k[wr_i] + fd * (10.0 + j * 7.0)
+    G.sync_coarse_head(k, s)
+    return k, s
+
+
+class TestAmbientFaceLife(unittest.TestCase):
+    def test_all_presets_frame0_lock_and_distinct_personalities(self):
+        k0, s0 = _make_synthetic_face(w=640, h=800, cx=320.0, cy=360.0, iod=140.0)
+        base = [G.build_raw308_frame(k0, s0, 640, 800)]
+
+        # 1. Exact bypass at mix=0 on matching frame count
+        base_16 = [G.build_raw308_frame(k0, s0, 640, 800) for _ in range(16)]
+        byp, bl0, gx0, y0, p0, r0, _, prev0, st0 = EAmb.run_ambient_face(base_16, preset="twitchy", mix=0.0)
+        self.assertIs(byp, base_16)
+        self.assertEqual(bl0, [0.0] * 16)
+        self.assertEqual(y0, [0.0] * 16)
+        self.assertIsNone(prev0)
+        self.assertIn("bypass", st0["mix"])
+
+        # 2. Custom preset probability mapping is exact linear identity
+        for val in (0.0, 0.25, 0.5, 0.75, 1.0):
+            self.assertAlmostEqual(EAmb._effective_prob(val, 0.5, 1.0), val, places=6)
+        # Any preset maps 0.0 -> 0.0 and 0.5 -> p_preset
+        self.assertEqual(EAmb._effective_prob(0.0, 0.90, 2.0), 0.0)
+        self.assertAlmostEqual(EAmb._effective_prob(0.5, 0.88, 1.0), 0.88, places=6)
+
+        # 3. Smoke-test all 12 emotion presets (frame-0 lock, finite output, prompt hint, preview tensor)
+        preset_stats: dict[str, dict] = {}
+        preset_mouth_y: dict[str, float] = {}
+        preset_nose_y: dict[str, float] = {}
+        for pname in EAmb.AMBIENT_PRESETS:
+            seq, bl, gx, yw, pt, rl, hint, prev, st = EAmb.run_ambient_face(
+                base, preset=pname, total_frames=96, fps=16.0, seed=42,
+                envelope_f0_lock=True, make_preview=(pname == "natural_calm"),
+            )
+            self.assertEqual(len(seq), 96, pname)
+            self.assertEqual(len(bl), 96, pname)
+            self.assertTrue(bool(hint), pname)
+            ko, so, _, _, _ = G.parse_pose_keypoints(seq)
+            self.assertTrue(np.all(np.isfinite(ko)), pname)
+            # Frame 0 matches input bit-exact (zero I2V jump!)
+            np.testing.assert_allclose(ko[0, 70:290], k0[70:290], atol=1e-4)
+            # Subsequent frames genuinely move (face is alive!)
+            self.assertGreater(float(np.abs(ko[4:, 70:290] - k0[None, 70:290]).max()), 1.0, pname)
+            if pname == "natural_calm":
+                self.assertIsNotNone(prev)
+                self.assertEqual(prev.ndim, 4)
+                self.assertEqual(int(prev.shape[-1]), 3)
+            preset_stats[pname] = st
+            # Track mouth corner curvature relative to lip center (negative = corners lifted into smile, positive = downturn)
+            corner_y = 0.5 * (ko[10:, 188, 1] + ko[10:, 189, 1])
+            midlip_y = 0.5 * (ko[10:, 190, 1] + ko[10:, 191, 1])
+            preset_mouth_y[pname] = float(np.mean(corner_y - midlip_y))
+            preset_nose_y[pname] = float(np.mean(ko[10:, 178, 1]))
+
+        # Distinct emotional personalities:
+        # twitchy has more twitches than natural_calm; happy smiles more upward than sad_melancholic;
+        # sad_melancholic pitches chin lower (+Y) than confident_smirk!
+        self.assertGreater(preset_stats["twitchy"]["twitches"], preset_stats["natural_calm"]["twitches"])
+        self.assertLess(preset_mouth_y["happy"], preset_mouth_y["sad_melancholic"])
+        self.assertGreater(preset_nose_y["sad_melancholic"], preset_nose_y["confident_smirk"])
+
+    def test_probability_mutes_chunk_parity_speech_guard_and_depth(self):
+        k0, s0 = _make_synthetic_face(w=640, h=800, cx=320.0, cy=360.0, iod=140.0)
+        base = [G.build_raw308_frame(k0, s0, 640, 800)]
+
+        # 1. Zeroing individual probabilities strictly mutes those channels even on intense presets!
+        seq_mute, bl, gx, yw, pt, rl, _, _, _ = EAmb.run_ambient_face(
+            base, preset="twitchy", total_frames=64, fps=16.0, seed=7,
+            blink_prob=0.0, gaze_prob=0.0, lip_prob=0.0,
+            head_yaw_prob=0.0, head_pitch_prob=0.0, head_roll_prob=0.0,
+            twitch_prob=0.0, breathing=0.0,
+            envelope_f0_lock=False, make_preview=False,
+        )
+        self.assertEqual(max(bl), 0.0)
+        self.assertEqual(max(abs(v) for v in gx), 0.0)
+        self.assertEqual(max(abs(v) for v in yw), 0.0)
+        self.assertEqual(max(abs(v) for v in pt), 0.0)
+        self.assertEqual(max(abs(v) for v in rl), 0.0)
+        km, _, _, _, _ = G.parse_pose_keypoints(seq_mute)
+        # Mouth stayed completely untouched when lip_prob=0 and breathing=0!
+        np.testing.assert_allclose(km[:, 188:220], np.repeat(k0[None, 188:220], 64, axis=0), atol=1e-3)
+
+        # 2. Chunk-exact determinism across start_frame split WITH animated probability curves!
+        act_curve = [0.3 + 0.7 * (i / 79.0) for i in range(80)]
+        bl_curve = [0.2 + 0.8 * (i / 79.0) for i in range(80)]
+        full, bl_f, gx_f, y_f, p_f, r_f, _, _, _ = EAmb.run_ambient_face(
+            base, preset="nervous", total_frames=80, fps=16.0, seed=123,
+            blink_prob=bl_curve, activity_driver=act_curve, start_frame=0, make_preview=False,
+        )
+        part_a, bl_a, gx_a, y_a, p_a, r_a, _, _, _ = EAmb.run_ambient_face(
+            base, preset="nervous", total_frames=40, fps=16.0, seed=123,
+            blink_prob=bl_curve, activity_driver=act_curve, start_frame=0, make_preview=False,
+        )
+        part_b, bl_b, gx_b, y_b, p_b, r_b, _, _, _ = EAmb.run_ambient_face(
+            base, preset="nervous", total_frames=40, fps=16.0, seed=123,
+            blink_prob=bl_curve, activity_driver=act_curve, start_frame=40, make_preview=False,
+        )
+        kf, _, _, _, _ = G.parse_pose_keypoints(full)
+        ka, _, _, _, _ = G.parse_pose_keypoints(part_a)
+        kb, _, _, _, _ = G.parse_pose_keypoints(part_b)
+        np.testing.assert_allclose(np.concatenate([ka, kb], axis=0), kf, atol=1e-4)
+        np.testing.assert_allclose(bl_a + bl_b, bl_f, atol=1e-5)
+        np.testing.assert_allclose(gx_a + gx_b, gx_f, atol=1e-5)
+        np.testing.assert_allclose(y_a + y_b, y_f, atol=1e-5)
+        np.testing.assert_allclose(p_a + p_b, p_f, atol=1e-5)
+        np.testing.assert_allclose(r_a + r_b, r_f, atol=1e-5)
+
+        # 3. Different seeds produce genuinely different takes
+        _, bl_s2, _, y_s2, _, _, _, _, _ = EAmb.run_ambient_face(
+            base, preset="nervous", total_frames=80, fps=16.0, seed=999,
+            blink_prob=bl_curve, activity_driver=act_curve, start_frame=0, make_preview=False,
+        )
+        self.assertGreater(float(np.abs(np.array(y_s2) - np.array(y_f)).max()), 0.5)
+
+        # 4. respect_existing_mouth attenuates lip presses on an open talking mouth + preserves metadata
+        k_open, s_open = _make_synthetic_face(w=640, h=800, cx=320.0, cy=360.0, iod=140.0, mouth_open=0.95)
+        fr_open = G.build_raw308_frame(k_open, s_open, 640, 800)
+        fr_open["systms_tongue"] = {"out": 0.8, "up": 0.0, "viseme": "TH"}
+        seq_guard, _, _, _, _, _, _, _, _ = EAmb.run_ambient_face(
+            [fr_open], preset="angry_tense", total_frames=40, fps=16.0, seed=42,
+            head_yaw_prob=0.0, head_pitch_prob=0.0, head_roll_prob=0.0,
+            breathing=0.0, lip_prob=1.0, mood_bias=1.0,
+            respect_existing_mouth=True, envelope_f0_lock=False, make_preview=False,
+        )
+        seq_noguard, _, _, _, _, _, _, _, _ = EAmb.run_ambient_face(
+            [fr_open], preset="angry_tense", total_frames=40, fps=16.0, seed=42,
+            head_yaw_prob=0.0, head_pitch_prob=0.0, head_roll_prob=0.0,
+            breathing=0.0, lip_prob=1.0, mood_bias=1.0,
+            respect_existing_mouth=False, envelope_f0_lock=False, make_preview=False,
+        )
+        kg, _, _, _, _ = G.parse_pose_keypoints(seq_guard)
+        kn, _, _, _, _ = G.parse_pose_keypoints(seq_noguard)
+        d_guard = float(np.abs(kg[:, 188:220] - k_open[None, 188:220]).mean())
+        d_noguard = float(np.abs(kn[:, 188:220] - k_open[None, 188:220]).mean())
+        self.assertLess(d_guard, d_noguard * 0.5)
+        self.assertIn("systms_tongue", seq_guard[0])
+
+        # 5. Optional depth_map integrates cleanly with 3D head rig
+        yy, xx = np.mgrid[0:800, 0:640].astype(np.float32)
+        dist = np.sqrt(((xx - 320.0) / 170.0) ** 2 + ((yy - 400.0) / 230.0) ** 2)
+        dm = np.clip(0.85 - 0.55 * dist, 0.1, 0.95)
+        dm_t = torch.from_numpy(np.stack([dm, dm, dm], axis=-1))[None]
+        _, _, _, _, _, _, _, _, st_dm = EAmb.run_ambient_face(
+            base, preset="natural_calm", total_frames=24, depth_map=dm_t, make_preview=False,
+        )
+        self.assertIn("depth_map(", st_dm["depth"])
+
+
+class TestCameraMotion(unittest.TestCase):
+    def test_all_presets_modes_bypass_and_beat_step_ladders(self):
+        k0, s0 = _make_synthetic_face(w=640, h=800, cx=320.0, cy=250.0, iod=130.0)  # Upper-third rule-of-thirds portrait!
+        base = [G.build_raw308_frame(k0, s0, 640, 800)]
+
+        # 1. Exact bypass at mix=0
+        base_16 = [G.build_raw308_frame(k0, s0, 640, 800) for _ in range(16)]
+        byp, z0, px0, py0, r0, _, prev0, st0 = ECam.run_camera_motion(base_16, preset="handheld", mix=0.0)
+        self.assertIs(byp, base_16)
+        self.assertEqual(z0, [1.0] * 16)
+        self.assertEqual(px0, [0.0] * 16)
+        self.assertIsNone(prev0)
+        self.assertIn("bypass", st0["mix"])
+
+        # 2. Smoke-test all 13 presets (frame-0 lock, finite output, prompt hint, preview)
+        for pname in ECam.CAMERA_PRESETS:
+            seq, zc, pxc, pyc, rc, hint, prev, st = ECam.run_camera_motion(
+                base, preset=pname, total_frames=48, fps=16.0, seed=42,
+                envelope_f0_lock=True, make_preview=(pname == "handheld"),
+            )
+            self.assertEqual(len(seq), 48, pname)
+            self.assertEqual(len(zc), 48, pname)
+            self.assertTrue(bool(hint), pname)
+            ko, _, _, _, _ = G.parse_pose_keypoints(seq)
+            self.assertTrue(np.all(np.isfinite(ko)), pname)
+            # Frame 0 matches input bit-exact (zero I2V start pop!)
+            np.testing.assert_allclose(ko[0, 70:290], k0[70:290], atol=1e-4)
+            self.assertAlmostEqual(zc[0], 1.0, places=5)
+            # Subsequent frames genuinely move
+            self.assertGreater(float(np.abs(ko[4:, 70:290] - k0[None, 70:290]).max()), 1.0, pname)
+            if pname == "handheld":
+                self.assertIsNotNone(prev)
+                self.assertEqual(prev.ndim, 4)
+
+        # 3. Smoke-test all 10 motion modes
+        beats = [0.0] * 80
+        for pk in (8, 16, 24, 32, 40, 48, 56, 64, 72):
+            beats[pk - 1] = 0.45
+            beats[pk] = 1.0
+            beats[pk + 1] = 0.40
+        for m_name in ECam.MOTION_MODES:
+            seq_m, z_m, _, _, _, hint_m, _, _ = ECam.run_camera_motion(
+                base, preset="custom", motion_mode=m_name, total_frames=80, cycle_frames=32.0,
+                zoom_min=1.0, zoom_max=1.6, driver=beats, envelope_f0_lock=False, make_preview=False,
+            )
+            self.assertEqual(len(seq_m), 80, m_name)
+            self.assertTrue(bool(hint_m), m_name)
+            self.assertGreater(max(z_m) - min(z_m), 0.25, m_name)
+
+        # 4. Beat-triggered step_in ladder: cycle_frames=32 vs cycle_frames=64 spread!
+        _, z_32, _, _, _, _, _, _ = ECam.run_camera_motion(
+            base, preset="custom", motion_mode="step_in", total_frames=80, cycle_frames=32.0,
+            steps=0, zoom_min=1.0, zoom_max=1.6, step_snap_frames=0.0, overshoot=0.0,
+            driver=beats, envelope_f0_lock=False, make_preview=False,
+        )
+        # Cycle 0 (beats at 8, 16, 24): climbs sharply in 3 steps to 1.6, then snaps back out to 1.0 at f32!
+        self.assertAlmostEqual(z_32[4], 1.0, delta=0.01)
+        self.assertGreater(z_32[8], 1.12)
+        self.assertGreater(z_32[16], z_32[8] + 0.10)
+        self.assertAlmostEqual(z_32[24], 1.6, delta=0.02)
+        self.assertAlmostEqual(z_32[32], 1.0, delta=0.02)
+        self.assertAlmostEqual(z_32[56], 1.6, delta=0.02)
+
+        # With cycle_frames=64, the zoom climb spreads out across ALL 7 beats (8..56) before resetting at f64!
+        _, z_64, _, _, _, _, _, _ = ECam.run_camera_motion(
+            base, preset="custom", motion_mode="step_in", total_frames=80, cycle_frames=64.0,
+            steps=0, zoom_min=1.0, zoom_max=1.6, step_snap_frames=0.0, overshoot=0.0,
+            driver=beats, envelope_f0_lock=False, make_preview=False,
+        )
+        self.assertLess(z_64[24], 1.40)  # Still mid-climb at f24 because spread across 64f!
+        self.assertAlmostEqual(z_64[56], 1.6, delta=0.02)
+        self.assertAlmostEqual(z_64[64], 1.0, delta=0.02)
+
+        # 5. step_out steps sharply outward from 1.6 -> 1.0 then snaps back in!
+        _, z_out, _, _, _, _, _, _ = ECam.run_camera_motion(
+            base, preset="custom", motion_mode="step_out", total_frames=80, cycle_frames=32.0,
+            steps=0, zoom_min=1.0, zoom_max=1.6, step_snap_frames=0.0, overshoot=0.0,
+            driver=beats, envelope_f0_lock=False, make_preview=False,
+        )
+        self.assertAlmostEqual(z_out[0], 1.6, delta=0.02)
+        self.assertLess(z_out[8], z_out[0] - 0.10)
+        self.assertAlmostEqual(z_out[24], 1.0, delta=0.02)
+        self.assertAlmostEqual(z_out[32], 1.6, delta=0.02)
+
+        # 6. step_ping_pong climbs IN during cycle 0 then steps back OUT during cycle 1!
+        _, z_pp, _, _, _, _, _, _ = ECam.run_camera_motion(
+            base, preset="custom", motion_mode="step_ping_pong", total_frames=80, cycle_frames=32.0,
+            steps=0, zoom_min=1.0, zoom_max=1.6, step_snap_frames=0.0, overshoot=0.0,
+            driver=beats, envelope_f0_lock=False, make_preview=False,
+        )
+        self.assertAlmostEqual(z_pp[24], 1.6, delta=0.02)
+        self.assertLess(z_pp[32], z_pp[24] - 0.08)
+        self.assertLess(z_pp[40], z_pp[32] - 0.08)
+        self.assertAlmostEqual(z_pp[56], 1.0, delta=0.02)
+
+    def test_chunk_parity_framing_anchor_dolly_and_fullbody_splines(self):
+        k0, s0 = _make_synthetic_face(w=640, h=800, cx=320.0, cy=240.0, iod=130.0)
+        base = [G.build_raw308_frame(k0, s0, 640, 800)]
+
+        beats = [0.0] * 80
+        for pk in (8, 16, 24, 32, 40, 48, 56, 64, 72):
+            beats[pk] = 1.0
+
+        # 1. Exact chunk parity across start_frame split WITH beat driver + handheld shake + impact shake!
+        full, zf, pxf, pyf, rf, _, _, _ = ECam.run_camera_motion(
+            base, preset="beat_step_zoom_in", total_frames=80, cycle_frames=32.0,
+            shake_amount=0.35, driver=beats, seed=77, start_frame=0, make_preview=False,
+        )
+        pa, za, pxa, pya, ra, _, _, _ = ECam.run_camera_motion(
+            base, preset="beat_step_zoom_in", total_frames=40, cycle_frames=32.0,
+            shake_amount=0.35, driver=beats, seed=77, start_frame=0, make_preview=False,
+        )
+        pb, zb, pxb, pyb, rb, _, _, _ = ECam.run_camera_motion(
+            base, preset="beat_step_zoom_in", total_frames=40, cycle_frames=32.0,
+            shake_amount=0.35, driver=beats, seed=77, start_frame=40, make_preview=False,
+        )
+        kf, _, _, _, _ = G.parse_pose_keypoints(full)
+        ka, _, _, _, _ = G.parse_pose_keypoints(pa)
+        kb, _, _, _, _ = G.parse_pose_keypoints(pb)
+        np.testing.assert_allclose(np.concatenate([ka, kb], axis=0), kf, atol=1e-4)
+        np.testing.assert_allclose(za + zb, zf, atol=1e-5)
+        np.testing.assert_allclose(pxa + pxb, pxf, atol=1e-5)
+        np.testing.assert_allclose(pya + pyb, pyf, atol=1e-5)
+        np.testing.assert_allclose(ra + rb, rf, atol=1e-5)
+
+        # 2. face_center anchor keeps an upper-third portrait's eyes centered on a 2.0x zoom (vs frame_center pushing eyes near top edge!)
+        seq_fc, _, _, _, _, _, _, _ = ECam.run_camera_motion(
+            base, preset="custom", motion_mode="push_in", total_frames=8, cycle_frames=4.0,
+            zoom_min=2.0, zoom_max=2.0, anchor_mode="face_center", envelope_f0_lock=False, make_preview=False,
+        )
+        seq_fr, _, _, _, _, _, _, _ = ECam.run_camera_motion(
+            base, preset="custom", motion_mode="push_in", total_frames=8, cycle_frames=4.0,
+            zoom_min=2.0, zoom_max=2.0, anchor_mode="frame_center", envelope_f0_lock=False, make_preview=False,
+        )
+        k_fc, _, _, _, _ = G.parse_pose_keypoints(seq_fc)
+        k_fr, _, _, _, _ = G.parse_pose_keypoints(seq_fr)
+        # Eye midpoint (272 & 281): frame_center pushes y=240 up to y=80, whereas face_center keeps eyes cleanly near y~218!
+        eye_y_fc = 0.5 * float(k_fc[4, 272, 1] + k_fc[4, 281, 1])
+        eye_y_fr = 0.5 * float(k_fr[4, 272, 1] + k_fr[4, 281, 1])
+        self.assertGreater(eye_y_fc, 190.0)
+        self.assertLess(eye_y_fr, 100.0)
+
+        # 3. 2.5D dolly_perspective expands proud nose tip relatively more than recessed ears compared to flat zoom!
+        seq_flat, _, _, _, _, _, _, _ = ECam.run_camera_motion(
+            base, preset="custom", motion_mode="push_in", total_frames=4, cycle_frames=2.0,
+            zoom_min=1.6, zoom_max=1.6, dolly_perspective=0.0, envelope_f0_lock=False, make_preview=False,
+        )
+        seq_vert, _, _, _, _, _, _, _ = ECam.run_camera_motion(
+            base, preset="custom", motion_mode="push_in", total_frames=4, cycle_frames=2.0,
+            zoom_min=1.6, zoom_max=1.6, dolly_perspective=0.85, envelope_f0_lock=False, make_preview=False,
+        )
+        k_fl, _, _, _, _ = G.parse_pose_keypoints(seq_flat)
+        k_vt, _, _, _, _ = G.parse_pose_keypoints(seq_vert)
+        # Ear span shrinks slightly relative to flat zoom while nose bridge stretches outward
+        ear_span_fl = abs(float(k_fl[2, 225, 0] - k_fl[2, 251, 0]))
+        ear_span_vt = abs(float(k_vt[2, 225, 0] - k_vt[2, 251, 0]))
+        self.assertLess(ear_span_vt, ear_span_fl - 4.0)
+
+        # 4. preset_use_custom_ranges keeps handheld shake while applying user zoom_max=1.8!
+        _, z_cust, _, _, _, _, _, _ = ECam.run_camera_motion(
+            base, preset="handheld", total_frames=64, zoom_min=1.0, zoom_max=1.8,
+            preset_use_custom_ranges=True, make_preview=False,
+        )
+        self.assertGreater(max(z_cust), 1.45)
+
+        # 5. Full-body pose with systms_tongue metadata transforms cleanly around body_center!
+        kb0, sb0 = _make_synthetic_body()
+        body_fr = G.build_raw308_frame(kb0, sb0, 512, 704)
+        body_fr["systms_tongue"] = {"out": 0.9, "up": 0.0, "viseme": "TH"}
+        cam_body, _, _, _, _, _, _, _ = ECam.run_camera_motion(
+            [body_fr], preset="custom", motion_mode="push_in", total_frames=4, cycle_frames=2.0,
+            zoom_min=1.5, zoom_max=1.5, anchor_mode="body_center", envelope_f0_lock=False, make_preview=False,
+        )
+        self.assertIn("systms_tongue", cam_body[2])
+        k_cb, _, _, _, _ = G.parse_pose_keypoints(cam_body)
+        orig_sh = float(np.linalg.norm(kb0[5] - kb0[6]))
+        new_sh = float(np.linalg.norm(k_cb[2, 5] - k_cb[2, 6]))
+        self.assertAlmostEqual(new_sh / max(1e-3, orig_sh), 1.5, delta=0.03)
+
+
+class TestLipsyncLLMPipeline(unittest.TestCase):
+    def test_brief_audio_slicing_and_draft_modes(self):
+        sr = 16000
+        dur_s = 6.0
+        t = np.linspace(0.0, dur_s, int(sr * dur_s), endpoint=False, dtype=np.float32)
+        mono = np.zeros_like(t)
+        # Speech burst 1 at 2.40..2.90s and burst 2 (ad-lib) at 3.50..3.90s
+        m1 = (t >= 2.40) & (t <= 2.90)
+        m2 = (t >= 3.50) & (t <= 3.90)
+        mono[m1] = 0.65 * np.sin(2.0 * np.pi * 800.0 * t[m1])
+        mono[m2] = 0.80 * np.sin(2.0 * np.pi * 900.0 * t[m2])
+        # Stereo [1, 2, N]
+        stereo = np.stack([mono, mono * 0.9], axis=0)[None, ...]
+        audio = {"waveform": torch.from_numpy(stereo), "sample_rate": sr}
+
+        # 1. energy_anchors_only slices cleanly to [2.0s .. 4.5s] (60f @ 24fps)
+        clip, prompt, djson, prev, st = ELip.build_lipsync_llm_brief(
+            audio=audio,
+            fps=24.0,
+            total_frames=60,
+            audio_offset_sec=2.0,
+            draft_mode="energy_anchors_only",
+            user_instructions="Only the main rapper should trigger movement; ignore ad-libs.",
+            lyrics="bad boi selecta",
+        )
+        self.assertEqual(tuple(clip["waveform"].shape), (1, 2, int(round(2.5 * sr))))
+        self.assertEqual(clip["sample_rate"], sr)
+        self.assertEqual(prev.ndim, 4)
+        self.assertEqual(st["bursts"], 2)
+        self.assertIn("Only the main rapper should trigger movement", prompt)
+        self.assertIn("bad boi selecta", prompt)
+        self.assertIn("speech_bursts", djson)
+        self.assertNotIn("wav2vec_draft", djson)
+
+        # Verify burst timestamps are clip-relative (0.00s == 2.0s of source audio!)
+        import json as _json
+        payload = _json.loads(djson)
+        b0, b1 = payload["speech_bursts"][0], payload["speech_bursts"][1]
+        self.assertAlmostEqual(b0["t0"], 0.40, delta=0.06)
+        self.assertAlmostEqual(b0["t1"], 0.90, delta=0.06)
+        self.assertAlmostEqual(b1["t0"], 1.50, delta=0.06)
+        self.assertAlmostEqual(b1["t1"], 1.90, delta=0.06)
+
+        # 2. wav2vec_and_energy (using offline acoustic_formant draft_engine for CPU unit test)
+        _, prompt_w, djson_w, prev_w, st_w = ELip.build_lipsync_llm_brief(
+            audio=audio, fps=24.0, total_frames=60, audio_offset_sec=2.0,
+            draft_mode="wav2vec_and_energy", draft_engine="acoustic_formant",
+        )
+        self.assertIn("wav2vec_draft", djson_w)
+        self.assertGreater(st_w["draft_events"], 0)
+        self.assertEqual(prev_w.ndim, 4)
+
+        # 3. audio_only skips acoustic anchors completely
+        _, prompt_a, djson_a, prev_a, st_a = ELip.build_lipsync_llm_brief(
+            audio=audio, fps=24.0, total_frames=60, audio_offset_sec=2.0,
+            draft_mode="audio_only", user_instructions="Only lead vocal.",
+        )
+        self.assertNotIn("speech_bursts", djson_a)
+        self.assertIn("Only lead vocal.", prompt_a)
+        self.assertEqual(st_a["bursts"], 0)
+        self.assertEqual(prev_a.ndim, 4)
+
+    def test_tolerant_json_parser_and_aliases(self):
+        # Markdown fenced JSON with prose, trailing comma, ARPAbet/IPA aliases, bare viseme list, and ignored ad-lib
+        messy_llm_reply = """Here is the corrected viseme timeline:
+```json
+{
+  "words": [
+    {
+      "w": "pressure",
+      "t0": 0.20,
+      "t1": 0.62,
+      "e": 0.95,
+      "seq": [
+        ["P", 0.20, 0.27],
+        ["R", 0.27, 0.35],
+        ["EH", 0.35, 0.45],
+        ["CH", 0.45, 0.54],
+        ["OH", 0.54, 0.62],
+      ]
+    },
+    {
+      "w": "the",
+      "t0": 0.70,
+      "t1": 0.90,
+      "seq": ["θ", "EH"]
+    }
+  ],
+  "ignored": [
+    {"w": "skrrt (ad-lib)", "t0": 1.20, "t1": 1.60}
+  ],
+}
+```
+Hope this helps!"""
+        parsed = ELip.parse_viseme_json(messy_llm_reply, clip_dur_s=2.0)
+        vis_seq = [e["vis"] for e in parsed["events"]]
+        self.assertEqual(vis_seq, ["MBP", "OH", "EH", "SH", "OH", "TH", "EH"])
+        self.assertEqual(len(parsed["ignored"]), 1)
+        self.assertAlmostEqual(parsed["ignored"][0][0], 1.20, places=3)
+
+        # Flat list schema works too
+        flat_parsed = ELip.parse_viseme_json('[{"v": "AA", "start": 0.1, "end": 0.3}, {"v": "F", "start": 0.3, "end": 0.4}]', 2.0)
+        self.assertEqual([e["vis"] for e in flat_parsed["events"]], ["AA", "FV"])
+
+        # Unparseable text raises ValueError clearly
+        with self.assertRaises(ValueError):
+            ELip.parse_viseme_json("Sorry, I could not hear the audio.", 2.0)
+
+    def test_llm_lipsync_adlib_muting_forced_align_and_offset_parity(self):
+        sr = 16000
+        dur_s = 2.5
+        t = np.linspace(0.0, dur_s, int(sr * dur_s), endpoint=False, dtype=np.float32)
+        wf = np.zeros_like(t)
+        # Main vocal burst strictly at 0.50..0.95s
+        m_main = (t >= 0.50) & (t <= 0.95)
+        wf[m_main] = 0.65 * np.sin(2.0 * np.pi * 850.0 * t[m_main]) + 0.30 * np.sin(2.0 * np.pi * 1550.0 * t[m_main])
+        # Loud ad-lib burst at 1.55..1.95s (must stay DEAD SHUT because Gemini omitted it / put it in ignored!)
+        m_adlib = (t >= 1.55) & (t <= 1.95)
+        wf[m_adlib] = 0.95 * np.sin(2.0 * np.pi * 850.0 * t[m_adlib]) + 0.40 * np.sin(2.0 * np.pi * 1600.0 * t[m_adlib])
+        audio = {"waveform": torch.from_numpy(wf)[None, None, :], "sample_rate": sr}
+
+        tk, ts = _make_synthetic_face(w=640, h=640, cx=320, cy=300, iod=140)
+        base = [G.build_raw308_frame(tk, ts, 640, 640)]
+
+        # Simulate Gemini timestamps drifted +100ms LATE (0.60..1.05s instead of actual 0.50..0.95s)
+        llm_json = """{
+          "words": [
+            {
+              "w": "bath",
+              "t0": 0.60,
+              "t1": 1.05,
+              "e": 1.0,
+              "seq": [
+                ["MBP", 0.60, 0.68],
+                ["AA",  0.68, 0.92],
+                ["TH",  0.92, 1.05]
+              ]
+            }
+          ],
+          "ignored": [
+            {"w": "yeah (ad-lib)", "t0": 1.50, "t1": 2.00}
+          ]
+        }"""
+
+        # 1. trust_llm mode
+        seq_t, eng_t, jaw_t, tout_t, _, script_t, prev_t, st_t = ELip.run_voice_lipsync(
+            base, audio, fps=24.0, total_frames=60, engine="acoustic_formant",
+            lead_frames=0.0, coarticulation=0.0, viseme_json=llm_json, llm_timing_mode="trust_llm",
+        )
+        self.assertEqual(st_t["engine"], "llm+trust_llm")
+        self.assertEqual(st_t["ignored"], 1)
+        self.assertIn("[ignored: 1]", script_t)
+        self.assertGreater(max(jaw_t), 0.35)
+        self.assertGreater(max(tout_t), 0.50)
+
+        # Ad-lib region (1.55..1.95s -> frames 38..46 @ 24fps) must be 100% muted REST!
+        kt, _, _, _, _ = G.parse_pose_keypoints(seq_t)
+        for fi in range(38, 47):
+            self.assertEqual(eng_t[fi], 0.0, f"ad-lib leaked speech_energy at f{fi}")
+            self.assertEqual(jaw_t[fi], 0.0, f"ad-lib leaked jaw_open at f{fi}")
+            np.testing.assert_allclose(kt[fi, 188:220], tk[188:220], atol=1e-4)
+
+        # 2. forced_align mode snaps the +100ms-late LLM timestamps back onto the real 0.50..0.95s burst
+        #    while STILL keeping the ad-lib region 100% muted!
+        seq_a, eng_a, jaw_a, tout_a, _, _, _, st_a = ELip.run_voice_lipsync(
+            base, audio, fps=24.0, total_frames=60, engine="acoustic_formant",
+            lead_frames=0.0, coarticulation=0.0, viseme_json=llm_json,
+            llm_timing_mode="forced_align", llm_align_window_ms=160.0,
+        )
+        self.assertEqual(st_a["engine"], "llm+forced_align")
+        self.assertGreater(max(jaw_a), 0.35)
+        self.assertGreater(max(tout_a), 0.50)
+        # Ad-lib stays strictly shut even under forced_align!
+        for fi in range(38, 47):
+            self.assertEqual(eng_a[fi], 0.0)
+            self.assertEqual(jaw_a[fi], 0.0)
+        # Center of mass of jaw opening shifted EARLIER toward the real 0.50..0.95s audio burst!
+        fr_idx = np.arange(60, dtype=np.float64)
+        com_trust = float(np.sum(fr_idx * np.array(jaw_t)) / max(1e-6, np.sum(jaw_t)))
+        com_align = float(np.sum(fr_idx * np.array(jaw_a)) / max(1e-6, np.sum(jaw_a)))
+        self.assertLess(com_align, com_trust - 0.5)
+
+        # 3. Offset parity: full audio with 1.0s leading silence + audio_offset_sec=1.0 matches pre-sliced audio
+        #    (tiny ~2e-4 amplitude delta comes only from the 0.75s pre-roll buffer in 96th-pct RMS normalization)
+        pad_wf = np.concatenate([np.zeros(sr, dtype=np.float32), wf])
+        audio_off = {"waveform": torch.from_numpy(pad_wf)[None, None, :], "sample_rate": sr}
+        _, eng_off, jaw_off, _, _, _, _, _ = ELip.run_voice_lipsync(
+            base, audio_off, fps=24.0, total_frames=60, engine="acoustic_formant",
+            lead_frames=0.0, coarticulation=0.0, audio_offset_sec=1.0,
+            viseme_json=llm_json, llm_timing_mode="trust_llm",
+        )
+        np.testing.assert_allclose(jaw_off, jaw_t, atol=2e-3)
+        np.testing.assert_allclose(eng_off, eng_t, atol=2e-3)
 
 
 if __name__ == "__main__":
